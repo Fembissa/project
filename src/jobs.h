@@ -29,6 +29,7 @@ int jobs_bg(const char *spec, bool interactive);
 int jobs_wait(const char *spec);
 bool jobs_has_stopped(void);
 void jobs_notify(void);
+int jobs_kill(int argc, char **argv);
 void jobs_cleanup(void);
 
 #endif
