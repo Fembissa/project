@@ -1,10 +1,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "lexer.h"
 #include "parser.h"
 #include "exec.h"
+#include "jobs.h"
 
 #define EXIT_SYNTAX 2 // код возврата при синтаксической ошибке
 #define ERROR_LEN 160 // место под текст ошибки
@@ -48,6 +50,7 @@ static CmdStatus process_command(const char *text, Mode mode, char *err, Shell *
         return CMD_OK;
     }
 
+    sh->exit_warned = false;
     sh->last_status = exec_node(sh, root);
     node_free(root);
     return CMD_OK;
@@ -73,18 +76,33 @@ int main(int argc, char **argv)
 
     // Разрешаем выполнение, если mode == MODE_NONE (обычный запуск / -c)
     Shell sh = {0};
+    sh.interactive = (command == NULL && mode == MODE_NONE && isatty(STDIN_FILENO));
+    jobs_init(sh.interactive);
+
     char err[ERROR_LEN] = "";
     CmdStatus st = CMD_OK;
 
     if (command != NULL) {
         st = process_command(command, mode, err, &sh);
     } else {
+        // Читаем stdin построчно. Если ввод не закончен (незакрытая кавычка,
+        // '\' в конце строки), дописываем следующую строку к той же команде.
         char *line = NULL;
         size_t line_cap = 0;
-        char *input = NULL;
+        char *input = NULL; // накопленный текст команды
         size_t input_len = 0;
 
-        while (!sh.exit_requested && getline(&line, &line_cap, stdin) != -1) {
+        while (!sh.exit_requested) {
+            if (sh.interactive && mode == MODE_NONE) {
+                jobs_notify();
+                fputs(input_len == 0 ? "mysh$ " : "> ", stderr);
+                fflush(stderr);
+            }
+            if (getline(&line, &line_cap, stdin) == -1) {
+                if (sh.interactive && mode == MODE_NONE && input_len == 0)
+                    fputc('\n', stderr);
+                break;
+            }
             size_t n = strlen(line);
             input = xrealloc(input, input_len + n + 1);
             memcpy(input + input_len, line, n + 1);
@@ -92,18 +110,22 @@ int main(int argc, char **argv)
 
             st = process_command(input, mode, err, &sh);
             if (st == CMD_INCOMPLETE)
-                continue;
+                continue; // команда не закончена: читаем следующую строку
             if (st == CMD_ERROR)
                 break;
-            input_len = 0;
+            input_len = 0; // команда разобрана, начинаем новую
         }
-        if (ferror(stdin)) {
+        if (ferror(stdin)) { // внутренняя ошибка чтения
             perror("mysh: stdin");
-            exit(EXIT_FAILURE);
+            free(line);
+            free(input);
+            jobs_cleanup();
+            return EXIT_FAILURE;
         }
         free(line);
         free(input);
     }
+    jobs_cleanup();
 
     if (st != CMD_OK) {
         fprintf(stderr, "mysh: %s\n", err);
