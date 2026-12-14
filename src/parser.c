@@ -4,12 +4,13 @@
 // сверху вниз - от самого "слабого" оператора к самому "сильному":
 //
 // list = and_or { (";" | "&" | перевод строки) [and_or] }
-// and_or = pipeline { ("&&" | "||") pipeline }
-// pipeline = command { "|" command }
-// command = simple | subshell
-// subshell = "(" list ")" { redirection }
+// and_or = pipeline { ("&&" | "||") linebreak pipeline }
+// pipeline = ["time"] ["!"] command { ("|" | "|&") linebreak command }
+// command = simple | subshell | group
+// subshell = "(" linebreak list ")" { redirection }
+// group = "{" linebreak list "}" { redirection }
 // simple = { redirection } word { word | redirection }
-// redirection = ("<" | ">" | ">>") word
+// redirection = ("<" | ">" | ">>" | "<>" | "&>" | "&>>") word
 //
 // Повторения {...} записаны циклами. Поэтому "a && b || c" разбирается как
 // "(a && b) || c" (левая ассоциативность)
@@ -33,6 +34,7 @@ typedef struct {
     const Token *tokens; // последняя лексема - TOK_EOF
     size_t pos; // индекс текущей лексемы
     ParseError *err;
+    int group_depth; // сколько "{" сейчас открыто (чтобы "}" закончил список)
 } Parser;
 
 // функции разбора и вспомогательные функции определены ниже
@@ -41,6 +43,7 @@ static Node *parse_and_or(Parser *p);
 static Node *parse_pipeline(Parser *p);
 static Node *parse_command(Parser *p);
 static Node *parse_subshell(Parser *p);
+static Node *parse_group(Parser *p);
 static Node *parse_simple(Parser *p);
 static void parse_redirection(Parser *p, RedirList *redirs);
 static const Token *peek(const Parser *p);
@@ -49,20 +52,22 @@ static bool check(const Parser *p, TokenType type);
 static bool match(Parser *p, TokenType type);
 static void advance(Parser *p);
 static bool is_redir_op(TokenType type);
+static bool is_reserved(const Parser *p, const char *word);
+static void skip_newlines(Parser *p);
 static bool reject_fd_redirect(Parser *p);
 static void fail(Parser *p, const char *message);
 static void fail_unexpected(Parser *p);
 
 // главная функция
 bool parse(const TokenList *tokens, Node **root, ParseError *err){
-    Parser p = {tokens->items, 0, err};
+    Parser p = {tokens->items, 0, err, 0};
     err->message[0] = '\0';
     err->incomplete = false;
 
     Node *list = parse_list(&p);
-    if (!check(&p, TOK_EOF)) // после списка осталось лишнее: ")", ";;" ...
+    if (!check(&p, TOK_EOF)){ // после списка осталось лишнее: ")", ";;" ...
         fail_unexpected(&p);
-
+    }
     if (err->message[0] != '\0') { // где-то была ошибка
         node_free(list);
         return false;
@@ -84,24 +89,21 @@ static Node *parse_list(Parser *p){
     for (;;) {
         while (match(p, TOK_NEWLINE)); // пустые строки пропускаем
         TokenType t = peek(p)->type;
-        if (t != TOK_WORD && t != TOK_LPAREN && !is_redir_op(t))
+       if ((t != TOK_WORD && t != TOK_LPAREN && !is_redir_op(t)) ||
+            (p->group_depth > 0 && is_reserved(p, "}"))) {
             break; // с этой лексемы команда не начинается: список кончился
-
+        }
         Node *item = parse_and_or(p);
         Op op = OP_NONE;
-        if (check(p, TOK_AMP))
+        if (check(p, TOK_AMP)){
             op = OP_BG;
-        else if (check(p, TOK_SEMI) || check(p, TOK_NEWLINE))
+        }else if (check(p, TOK_SEMI) || check(p, TOK_NEWLINE)){
             op = OP_SEMI;
-
-        if (op == OP_BG && peek(p)->glued) { // "&>file" и "&>>file"
-            TokenType next = peek_next(p)->type;
-            if (next == TOK_GREAT || next == TOK_DGREAT)
-                fail(p, "syntax error: `&>' is not supported");
         }
         seq_add(list, item, op);
-        if (op == OP_NONE)
+        if (op == OP_NONE){
             break; // разделителя нет - это была последняя команда
+        }
         advance(p);
     }
     return list;
@@ -112,45 +114,66 @@ static Node *parse_list(Parser *p){
 // пройдёт её слева направо. Если операторов нет, возвращаем сам конвейер.
 static Node *parse_and_or(Parser *p){
     Node *cur = parse_pipeline(p);
-    if (!check(p, TOK_AND) && !check(p, TOK_OR))
+    if (!check(p, TOK_AND) && !check(p, TOK_OR)){
         return cur;
-
+    }
     Node *andor = node_new(NODE_ANDOR);
     while (check(p, TOK_AND) || check(p, TOK_OR)) {
         Op op = check(p, TOK_AND) ? OP_AND : OP_OR;
         advance(p); // забрали && или ||
+        skip_newlines(p); // после оператора можно перейти на новую строку
         seq_add(andor, cur, op);
         cur = parse_pipeline(p);
     }
     seq_add(andor, cur, OP_NONE);
     return andor;
 }
-// pipeline = command { "|" command }
-// Если "|" нет, возвращаем саму команду без обёртки NODE_PIPELINE.
+// pipeline = ["time"] ["!"] command { ("|" | "|&") linebreak command }
+// Если "|" нет и нет "time" / "!", возвращаем саму команду без обёртки
+// NODE_PIPELINE. "time" и "!" - зарезервированные слова: только в начале
+// конвейера и без кавычек.
 static Node *parse_pipeline(Parser *p){
+    bool timed = false, negate = false;
+    if (is_reserved(p, "time")) {
+        timed = true;
+        advance(p);
+    }
+    if (is_reserved(p, "!")) {
+        negate = true;
+        advance(p);
+    }
     Node *cur = parse_command(p);
-    if (!check(p, TOK_PIPE))
+    if (!check(p, TOK_PIPE) && !check(p, TOK_PIPE_AMP) && !timed && !negate){
         return cur;
-
+    }
     Node *pipeline = node_new(NODE_PIPELINE);
-    while (match(p, TOK_PIPE)) { // забрали "|" - после него нужна команда
-        seq_add(pipeline, cur, OP_PIPE);
+    pipeline->seq.timed = timed;
+    pipeline->seq.negate = negate;
+    while (check(p, TOK_PIPE) || check(p, TOK_PIPE_AMP)) {
+        Op op = check(p, TOK_PIPE) ? OP_PIPE : OP_PIPE_ERR;
+        advance(p); // забрали "|" или "|&" - после него нужна команда
+        skip_newlines(p);
+        seq_add(pipeline, cur, op);
         cur = parse_command(p);
     }
     seq_add(pipeline, cur, OP_NONE);
     return pipeline;
 }
 
-// command = simple | subshell
-// Что перед нами, видно по первой лексеме: "(" начинает подоболочку.
+// command = simple | subshell | group
+// Что перед нами, видно по первой лексеме: "(" начинает подоболочку,
+// слово "{" - группу.
 static Node *parse_command(Parser *p){
-   return check(p, TOK_LPAREN) ? parse_subshell(p) : parse_simple(p);
+   if (check(p, TOK_LPAREN))
+        return parse_subshell(p);
+    return is_reserved(p, "{") ? parse_group(p) : parse_simple(p);
 }
 
 // subshell = "(" list ")" { redirection }
 // Внутри скобок снова список - поэтому подоболочки вкладываются друг в друга.
 static Node *parse_subshell(Parser *p){
     advance(p); // "("
+    skip_newlines(p);
 
     Node *sub = node_new(NODE_SUBSHELL);
     sub->subshell.body = parse_list(p);
@@ -160,8 +183,31 @@ static Node *parse_subshell(Parser *p){
 
     while (is_redir_op(peek(p)->type)){ // перенаправления на весь список
         parse_redirection(p, &sub->subshell.redirs);
-    return sub;
     }
+    return sub;
+}
+
+// group = "{" linebreak list "}" { redirection }
+// Как подоболочка, но список выполняется в текущем процессе. "}" - слово,
+// которое заканчивает список, только если стоит там, где начинается команда
+// (поэтому перед ним нужен ";" или перевод строки).
+static Node *parse_group(Parser *p){
+    advance(p); // "{"
+    skip_newlines(p);
+
+    Node *grp = node_new(NODE_GROUP);
+    p->group_depth++;
+    grp->subshell.body = parse_list(p);
+    p->group_depth--;
+    if (grp->subshell.body->seq.count == 0 || !is_reserved(p, "}")){
+        fail_unexpected(p); // "{ }" или нет закрывающей скобки
+    } else {
+        advance(p); // "}"
+    }
+    while (is_redir_op(peek(p)->type)){
+        parse_redirection(p, &grp->subshell.redirs);
+    }
+    return grp;
 }
 
 // simple = { redirection } word { word | redirection }
@@ -172,8 +218,11 @@ static Node *parse_simple(Parser *p){
 
     for (;;) {
         if (check(p, TOK_WORD)) {
+            if (cmd->simple.argc == 0 && is_reserved(p, "}")) {
+                break; // "}" в начале команды - не имя команды
+            }
             if (!reject_fd_redirect(p)) { // "2>f" - вне базы
-                simple_add_word(cmd, xstrdup(peek(p)->text));
+                simple_add_word(cmd, xstrdup(peek(p)->text), xstrdup(peek(p)->mask));
                 advance(p);
             }
         } else if (is_redir_op(peek(p)->type)) {
@@ -193,7 +242,7 @@ static Node *parse_simple(Parser *p){
     return cmd;
 }
 
-// redirection = ("<" | ">" | ">>") word
+// redirection = ("<" | ">" | ">>" | "<>" | "&>" | "&>>") word
 static void parse_redirection(Parser *p, RedirList *redirs){
     TokenType op = peek(p)->type;
     advance(p); // знак перенаправления
@@ -202,9 +251,9 @@ static void parse_redirection(Parser *p, RedirList *redirs){
         fail_unexpected(p);
         return;
     }
-    if (reject_fd_redirect(p)) // ">2>f": после знака стоит номер дескриптора
+    if (reject_fd_redirect(p)){ // ">2>f": после знака стоит номер дескриптора
         return;
-
+    }
     const char *file = peek(p)->text;
     if (STARTS_WITH(file, "/dev/tcp/") || STARTS_WITH(file, "/dev/udp/")) {
         fail(p, "syntax error: redirection to /dev/tcp or /dev/udp "
@@ -212,15 +261,18 @@ static void parse_redirection(Parser *p, RedirList *redirs){
         return;
     }
 
-    RedirType type = REDIR_APPEND;
-    if (op == TOK_LESS){
-        type = REDIR_IN;
-    }else if (op == TOK_GREAT){
-        type = REDIR_OUT;
-
-    redirs_add(redirs, type, xstrdup(file));
-    advance(p); // имя файла
+    static const struct { TokenType tok; RedirType type; } KINDS[] = {
+        {TOK_LESS, REDIR_IN}, {TOK_GREAT, REDIR_OUT},
+        {TOK_DGREAT, REDIR_APPEND}, {TOK_LESSGREAT, REDIR_RDWR},
+        {TOK_AMPGREAT, REDIR_OUT_ERR}, {TOK_AMPDGREAT, REDIR_APPEND_ERR},
+    };
+    RedirType type = REDIR_IN;
+    for (size_t k = 0; k < sizeof KINDS / sizeof *KINDS; k++) {
+        if (KINDS[k].tok == op)
+            type = KINDS[k].type;
     }
+    redirs_add(redirs, type, xstrdup(file), xstrdup(peek(p)->mask));
+    advance(p); // имя файла
 }
 
 //работа с лексемами
@@ -255,7 +307,20 @@ static bool match(Parser *p, TokenType type){
 }
 
 static bool is_redir_op(TokenType type){
-    return type == TOK_LESS || type == TOK_GREAT || type == TOK_DGREAT;
+    return type == TOK_LESS || type == TOK_GREAT || type == TOK_DGREAT ||
+           type == TOK_LESSGREAT || type == TOK_AMPGREAT ||
+           type == TOK_AMPDGREAT;
+}
+
+// текущая лексема - слово word без кавычек (зарезервированное слово)?
+static bool is_reserved(const Parser *p, const char *word){
+    const Token *t = peek(p);
+    return t->type == TOK_WORD && !t->quoted && strcmp(t->text, word) == 0;
+}
+
+// linebreak = NEWLINE*
+static void skip_newlines(Parser *p){
+    while (match(p, TOK_NEWLINE));
 }
 
 // Номер дескриптора в "2>file" - слово из цифр (или "{имя}" в "{fd}>file"),
@@ -264,7 +329,10 @@ static bool is_redir_op(TokenType type){
 // нет: если текущее слово - номер дескриптора, сообщаем об ошибке (true).
 static bool reject_fd_redirect(Parser *p){
     const Token *t = peek(p);
-    if (t->quoted || !t->glued || !is_redir_op(peek_next(p)->type))
+    TokenType next = peek_next(p)->type;
+    if (t->quoted || !t->glued ||
+        !(next == TOK_LESS || next == TOK_GREAT || next == TOK_DGREAT ||
+          next == TOK_LESSGREAT))
         return false;
     size_t n = strlen(t->text); // слово без кавычек не бывает пустым
     bool is_fd = strspn(t->text, DIGITS) == n; // "2"
@@ -282,11 +350,13 @@ static bool reject_fd_redirect(Parser *p){
 // Запоминает ошибку и перематывает парсер на конец ввода. Сообщение пишется
 // только для первой ошибки: дальнейшие "ошибки" - следствие первой.
 static void fail(Parser *p, const char *message){
-    if (p->err->message[0] != '\0')
+    if (p->err->message[0] != '\0'){
         return;
+    }
     snprintf(p->err->message, sizeof p->err->message, "%s", message);
-    while (!check(p, TOK_EOF))
+    while (!check(p, TOK_EOF)){
         advance(p);
+    }
 }
 
 // "неожиданная лексема": сообщаем, что именно встретилось

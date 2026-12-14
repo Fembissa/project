@@ -4,20 +4,22 @@
 #include <stdlib.h>
 #include "lexer.h"
 
-void token_list_push(TokenList *list, TokenType type, char *text)
+void token_list_push(TokenList *list, TokenType type, char *text, char *mask)
 {
     if (list->count == list->capacity) {
         list->capacity = list->capacity ? list->capacity * 2 : 16;
         list->items = xrealloc(list->items,
                                list->capacity * sizeof *list->items);
     }
-    list->items[list->count++] = (Token){.type = type, .text = text};
+    list->items[list->count++] = (Token){.type = type, .text = text, .mask = mask};
 }
 
 void token_list_free(TokenList *list)
 {
-    for (size_t i = 0; i < list->count; i++)
+    for (size_t i = 0; i < list->count; i++) {
         free(list->items[i].text);
+        free(list->items[i].mask);
+    }
     free(list->items);
     *list = (TokenList){0};
 }
@@ -27,6 +29,8 @@ static const char *const TOKEN_NAMES[] = {
     [TOK_SEMI] = "SEMI",       [TOK_AND] = "AND",       [TOK_OR] = "OR",
     [TOK_LPAREN] = "LPAREN",   [TOK_RPAREN] = "RPAREN", [TOK_LESS] = "LESS",
     [TOK_GREAT] = "GREAT",     [TOK_DGREAT] = "DGREAT",
+    [TOK_PIPE_AMP] = "PIPE_AMP", [TOK_LESSGREAT] = "LESSGREAT",
+    [TOK_AMPGREAT] = "AMPGREAT", [TOK_AMPDGREAT] = "AMPDGREAT",
     [TOK_NEWLINE] = "NEWLINE", [TOK_EOF] = "EOF",
 };
 
@@ -62,6 +66,8 @@ static const char *const TOKEN_SYMBOLS[] = {
     [TOK_AND] = "&&",      [TOK_OR] = "||",       [TOK_LPAREN] = "(",
     [TOK_RPAREN] = ")",    [TOK_LESS] = "<",      [TOK_GREAT] = ">",
     [TOK_DGREAT] = ">>",   [TOK_NEWLINE] = "newline",
+    [TOK_PIPE_AMP] = "|&", [TOK_LESSGREAT] = "<>", [TOK_AMPGREAT] = "&>",
+    [TOK_AMPDGREAT] = "&>>",
     [TOK_EOF] = "end of input",
 };
 

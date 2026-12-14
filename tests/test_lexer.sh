@@ -33,6 +33,15 @@ ok 'echo hi # c | x'       'WORD "echo" WORD "hi" EOF'
 ok 'echo a#b'              'WORD "echo" WORD "a#b" EOF'
 ok "echo \"#x\" '#y'"      'WORD "echo" WORD "#x" WORD "#y" EOF'
  
+
++ok 'a |& b'                'WORD "a" PIPE_AMP WORD "b" EOF'
++ok 'a<>f &>g &>>h'         'WORD "a" LESSGREAT WORD "f" AMPGREAT WORD "g" AMPDGREAT WORD "h" EOF'
++ok 'a&&b&c'                'WORD "a" AND WORD "b" AMP WORD "c" EOF'
++
++# подстановка команды остаётся одним словом
++ok 'echo $(echo a b)x'     'WORD "echo" WORD "$(echo a b)x" EOF'
++ok 'echo "$(echo ")")"'    'WORD "echo" WORD "$(echo \")\")" EOF'
+
 # продолжение строки
 ok $'ec\\\nho'             'WORD "echo" EOF'
  
@@ -44,12 +53,7 @@ ok "echo '2'>f"            'WORD "echo" WORD "2" GREAT WORD "f" EOF'
 err "echo 'abc" # незакрытая '
 err 'echo "abc' # незакрытая "
 err $'echo a\\\n' # ввод оборвался на \ + перевод строки
-err 'echo hi 2>f' # номер дескриптора
-err 'cat <<EOF' # here-document
-err 'echo hi >&2'
-err 'echo hi &>f'
-err 'a |& b'
-err 'a ;; b'
+err 'echo $(echo a' # не закрыта подстановка команды
  
 [ $fail -eq 0 ] && echo "all lexer tests passed"
 exit $fail

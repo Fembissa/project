@@ -67,6 +67,22 @@ ast 'echo a2>f'       'LIST|  ITEM fg|    SIMPLE "echo" "a2"|      REDIR > "f"'
 ast 'echo {fd} >f'    'LIST|  ITEM fg|    SIMPLE "echo" "{fd}"|      REDIR > "f"'
 ast 'a & >f b'        'LIST|  ITEM bg|    SIMPLE "a"|  ITEM fg|    SIMPLE "b"|      REDIR > "f"'
 
+# новые операторы 
+ast 'cat <> f'          'LIST|  ITEM fg|    SIMPLE "cat"|      REDIR <> "f"'
+ast 'a &> f &>> g'      'LIST|  ITEM fg|    SIMPLE "a"|      REDIR &> "f"|      REDIR &>> "g"'
+ast 'a |& b'            'LIST|  ITEM fg|    PIPELINE|      SIMPLE "a"|      PIPE_ERR|      SIMPLE "b"'
+ast $'a |\n b'          'LIST|  ITEM fg|    PIPELINE|      SIMPLE "a"|      SIMPLE "b"'
+ast $'a &&\n\n b'       'LIST|  ITEM fg|    AND_OR|      SIMPLE "a"|      AND|      SIMPLE "b"'
+
+# допы 6 и 7: группа, "!" и "time"
+ast '{ a; b; } > o'     'LIST|  ITEM fg|    GROUP|      LIST|        ITEM fg|          SIMPLE "a"|        ITEM fg|          SIMPLE "b"|      REDIR > "o"'
+ast '! a'               'LIST|  ITEM fg|    PIPELINE !|      SIMPLE "a"'
+ast 'time ! a | b'      'LIST|  ITEM fg|    PIPELINE time !|      SIMPLE "a"|      SIMPLE "b"'
+ast 'echo ! { time }'   'LIST|  ITEM fg|    SIMPLE "echo" "!" "{" "time" "}"'
+bad '{ a }'
+bad '{ }'
+bad '}'
+
 # ошибки
 bad '> out' # команды нет, только перенаправление
 bad 'echo >' # нет имени файла
@@ -103,10 +119,6 @@ bad 'cat <<EOF'           # here-document
 bad 'cat <<<word'
 bad 'echo hi >&2'         # дублирование дескриптора
 bad 'echo hi >| f'
-bad 'cat <> f'
-bad 'echo hi &>f'         # stdout и stderr вместе
-bad 'echo hi &>>f'
-bad 'a |& b'
 bad 'a ;; b'
 bad 'a ;& b'
 bad 'echo hi >/dev/tcp/localhost/80'

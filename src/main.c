@@ -1,3 +1,6 @@
+// main.c - точка входа: разбор аргументов и главный цикл чтения команд.
+// Режимы: mysh (интерактивный), mysh -c 'команда', mysh < файл, а также отладочные
+// --dump-tokens и --dump-ast.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,17 +13,18 @@
 
 #define EXIT_SYNTAX 2 // код возврата при синтаксической ошибке
 #define ERROR_LEN 160 // место под текст ошибки
+#define err(...) fprintf(stderr, "mysh: " __VA_ARGS__)
 
 typedef enum { MODE_NONE, MODE_DUMP_TOKENS, MODE_DUMP_AST } Mode;
 
 // итог обработки одной команды
 typedef enum {
     CMD_OK,
-    CMD_INCOMPLETE, // ввод не закончен (кавычка, '\' в конце строки)
+    CMD_INCOMPLETE, // ввод не закончен (кавычка, '\' в конце строки, скобка)
     CMD_ERROR // синтаксическая ошибка
 } CmdStatus;
 
-// Обрабатывает одну команду: лексер -> (парсер) -> печать.
+// Обрабатывает одну команду: лексер -> (парсер) -> печать или исполнитель.
 // При CMD_INCOMPLETE и CMD_ERROR в err лежит текст ошибки.
 static CmdStatus process_command(const char *text, Mode mode, char *err, Shell *sh)
 {
@@ -49,11 +53,17 @@ static CmdStatus process_command(const char *text, Mode mode, char *err, Shell *
         node_free(root);
         return CMD_OK;
     }
-
-    sh->exit_warned = false;
     sh->last_status = exec_node(sh, root);
     node_free(root);
     return CMD_OK;
+}
+
+// Добавляет строку к накопленной команде.
+static void append_line(char **input, size_t *len, const char *line, size_t n){
+    *input = xrealloc(*input, *len + n + 1);
+    memcpy(*input + *len, line, n);
+    *len += n;
+    (*input)[*len] = '\0';
 }
 
 int main(int argc, char **argv)
@@ -104,15 +114,18 @@ int main(int argc, char **argv)
                 break;
             }
             size_t n = strlen(line);
-            input = xrealloc(input, input_len + n + 1);
-            memcpy(input + input_len, line, n + 1);
-            input_len += n;
+            append_line(&input, &input_len, line, n);
 
             st = process_command(input, mode, err, &sh);
             if (st == CMD_INCOMPLETE)
                 continue; // команда не закончена: читаем следующую строку
-            if (st == CMD_ERROR)
+            if (st == CMD_ERROR && sh.interactive) { // в интерактивном режиме ошибка не прерывает работу
+                fprintf(stderr, "mysh: %s\n", err);
+                sh.last_status = EXIT_SYNTAX;
+                st = CMD_OK;
+            } else if (st == CMD_ERROR) {
                 break;
+            }
             input_len = 0; // команда разобрана, начинаем новую
         }
         if (ferror(stdin)) { // внутренняя ошибка чтения

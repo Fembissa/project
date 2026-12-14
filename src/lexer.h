@@ -14,7 +14,8 @@
 typedef enum {
     LEX_OK,
     LEX_UNCLOSED_QUOTE, // не закрыта ' или "                   
-    LEX_CONTINUATION // ввод кончился на '\' + перевод строки             
+    LEX_CONTINUATION, // ввод кончился на '\' + перевод строки
+    LEX_UNCLOSED_SUBST // не закрыта $(            
 } LexStatus;
 
 //Разбирает строку input. При LEX_OK в out лежит список, оканчивающийся
