@@ -2,7 +2,6 @@
 #define MY_EXEC_H
 
 #include <stdbool.h>
-#include <stddef.h>
 #include "ast.h"
 
 // Состояние интерпретатора (глобальных переменных нет - ТЗ). В main: "Shell sh = {0};"
@@ -18,11 +17,8 @@ typedef struct {
 // если sh.exit_requested - выйти с кодом sh.last_status.
 int exec_node(Shell *sh, const Node *node);
 
-// Заменяет процесс программой argv[0] (поиск по path, окружение envp). Возвращает управление
-// только при ошибке: печатает причину, результат - код 126 или 127.
-int exec_program(char **argv, char **envp, const char *path);
-
-// Можно ли выйти? При остановленных заданиях первая попытка только предупреждает.
-bool shell_may_exit(Shell *sh);
+// Заменяет процесс программой argv[0] (поиск по PATH). Возвращает управление только при ошибке:
+// печатает причину, результат - код 126 (не запускается) или 127 (не найдена).
+int exec_program(char **argv);
 
 #endif
