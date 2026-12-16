@@ -1,14 +1,14 @@
 // ast.h - дерево команд (AST): результат работы парсера.
-// Узлов пять видов:
+// Узлов шесть видов:
 // NODE_SIMPLE ls -l > out слова и перенаправления
 // NODE_SUBSHELL  ( список ) > out список в отдельном процессе
-// NODE_GROUP { список; } > out список в текущем процессе (доп 6)
+// NODE_GROUP { список; } > out список в текущем процессе
 // NODE_PIPELINE  cmd1 | cmd2 | cmd3 конвейер
 // NODE_ANDOR p1 && p2 || p3 цепочка по коду возврата
 // NODE_LIST a ; b & c  список (корень дерева)
 //
 // Три последних устроены одинаково: это последовательность элементов
-// с операторами между ними (структура Sequence). Если в конвейере (или цепочке)
+// с операторами между ними. Если в конвейере (или цепочке)
 // всего один элемент, отдельный узел не создаётся: в дереве лежит сам элемент.
 #ifndef MY_AST_H
 #define MY_AST_H
@@ -21,15 +21,15 @@ typedef struct Node Node;
 
 // перенаправление: < файл, > файл, >> файл
 typedef enum {
-    REDIR_IN, // < файл
-    REDIR_OUT, // > файл
-    REDIR_APPEND, // >> файл
-    REDIR_RDWR, // <> файл
-    REDIR_OUT_ERR, // &> файл (stdout и stderr)
+    REDIR_IN,        // < файл
+    REDIR_OUT,       // > файл
+    REDIR_APPEND,    // >> файл
+    REDIR_RDWR,      // <> файл
+    REDIR_OUT_ERR,   // &> файл (stdout и stderr)
     REDIR_APPEND_ERR // &>> файл
 } RedirType;
 
-// file - текст слова, mask - его карта (см. lexer.h): имя файла раскрывается
+// file - текст слова, mask - его карта: имя файла раскрывается
 // исполнителем перед открытием
 typedef struct {
     RedirType type;
@@ -44,26 +44,26 @@ typedef struct {
 
 // Оператор, который стоит ПОСЛЕ элемента последовательности.
 typedef enum {
-    OP_NONE, // после элемента ничего нет (последний элемент)
-    OP_PIPE, // |
+    OP_NONE,     // после элемента ничего нет (последний элемент)
+    OP_PIPE,     // |
     OP_PIPE_ERR, // |& (в канал идёт и stderr)
-    OP_AND, // &&
-    OP_OR, // ||
-    OP_SEMI, // ; или перевод строки
-    OP_BG // & (элемент запускается в фоне)
+    OP_AND,      // &&
+    OP_OR,       // ||
+    OP_SEMI,     // ; или перевод строки
+    OP_BG        // & (элемент запускается в фоне)
 } Op;
 
 // ls -l > out
 typedef struct {
-    char **argv; // слова; argv[argc] == NULL (так удобно для execvp)
+    char **argv;  // слова; argv[argc] == NULL
     char **masks; // masks[i] - карта слова argv[i]; masks[argc] == NULL
     size_t argc;
     RedirList redirs;
 } SimpleCommand;
 
-// ( список ) > out  и  { список; } > out (NODE_GROUP использует то же поле)
+// ( список ) > out  и  { список; } > out 
 typedef struct {
-    Node *body; // узел NODE_LIST
+    Node *body;       // узел NODE_LIST
     RedirList redirs; // относятся ко всему списку
 } Subshell;
 
@@ -90,13 +90,13 @@ typedef enum {
     NODE_LIST
 } NodeType;
 
-// Узел дерева: вид + данные нужного вида (поля union занимают одно место)
+// Узел дерева: вид + данные нужного вида
 struct Node {
     NodeType type;
     union {
         SimpleCommand simple;
         Subshell subshell; // NODE_SUBSHELL, NODE_GROUP
-        Sequence seq; // NODE_PIPELINE, NODE_ANDOR, NODE_LIST
+        Sequence seq;      // NODE_PIPELINE, NODE_ANDOR, NODE_LIST
     };
 };
 
@@ -111,10 +111,9 @@ void simple_add_word(Node *n, char *word, char *mask);
 void redirs_add(RedirList *redirs, RedirType type, char *file, char *mask);
 void seq_add(Node *n, Node *item, Op op);
 
-// печатает дерево в читаемом виде (режим --dump-ast)
+// печатает дерево в читаемом виде 
 void ast_dump(const Node *root, FILE *out);
 
-// строка с текстом команды для таблицы заданий (malloc); bg - дописать " &"
 char *ast_format(const Node *n, bool bg);
 
 #endif

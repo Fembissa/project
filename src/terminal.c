@@ -14,11 +14,19 @@
 #include <unistd.h>
 #include "lexer.h" // xmalloc, xrealloc, xstrdup
 
-enum { K_LEFT = 1000, K_RIGHT, K_OTHER, CTRL_C = 3, CTRL_D = 4, BACKSPACE = 127, ESC = 27,
-       ESC_WAIT_MS = 50 };
+enum {
+    K_LEFT = 1000,
+    K_RIGHT,
+    K_OTHER,
+    CTRL_C = 3,
+    CTRL_D = 4,
+    BACKSPACE = 127,
+    ESC = 27,
+    ESC_WAIT_MS = 50
+};
 
-// Пишет строку в stderr (там же приглашение, ТЗ); write может записать часть или прерваться.
-static void put(const char *s){
+// Пишет строку в stderr (там же приглашение); write может записать часть или прерваться.
+static void put(const char *s) {
     size_t n = strlen(s);
     while (n > 0) {
         ssize_t w = write(STDERR_FILENO, s, n);
@@ -31,7 +39,7 @@ static void put(const char *s){
     }
 }
 
-static int read_byte(void){
+static int read_byte(void) {
     unsigned char c;
     ssize_t n;
     do
@@ -41,7 +49,7 @@ static int read_byte(void){
 }
 
 // Клавиша: байт, K_LEFT / K_RIGHT для стрелок, K_OTHER для остальных escape-последовательностей.
-static int read_key(void){
+static int read_key(void) {
     int c = read_byte();
     if (c != ESC)
         return c;
@@ -57,7 +65,7 @@ static int read_key(void){
 }
 
 // Перерисовывает приглашение и строку, ставит курсор на место.
-static void redraw(const char *prompt, const char *buf, size_t pos){
+static void redraw(const char *prompt, const char *buf, size_t pos) {
     char seq[32];
     put("\r");
     put(prompt);
@@ -67,12 +75,12 @@ static void redraw(const char *prompt, const char *buf, size_t pos){
     put(seq);
 }
 
-TermStatus term_read_line(const char *prompt, char **line){
+TermStatus term_read_line(const char *prompt, char **line) {
     struct termios orig, raw;
     if (tcgetattr(STDIN_FILENO, &orig) < 0)
         return TERM_EOF;
     raw = orig;
-    raw.c_iflag &= ~(tcflag_t)(ICRNL | IXON); // Enter приходит как '\r'
+    raw.c_iflag &= ~(tcflag_t)(ICRNL | IXON);                  // Enter приходит как '\r'
     raw.c_lflag &= ~(tcflag_t)(ICANON | ECHO | ISIG | IEXTEN); // Ctrl-C, Ctrl-Z - обычные байты
     raw.c_cc[VMIN] = 1;
     raw.c_cc[VTIME] = 0;
@@ -96,7 +104,7 @@ TermStatus term_read_line(const char *prompt, char **line){
             memmove(buf + pos - 1, buf + pos, len - pos + 1);
             pos--;
             len--;
-        } else if (k >= 32 && k < 127) { // печатаемый ASCII (ТЗ: только ASCII)
+        } else if (k >= 32 && k < 127) { // печатаемый ASCII 
             if (len + 2 > cap)
                 buf = xrealloc(buf, cap = (len + 2) * 2);
             memmove(buf + pos + 1, buf + pos, len - pos + 1);

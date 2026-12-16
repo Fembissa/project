@@ -1,35 +1,53 @@
-CC ?= gcc
+# Makefile проекта mysh.
+#   make          обычная сборка  -> ./mysh
+#   make debug    отладочная (-g, ASan + UBSan) -> ./mysh
+#   make test     собрать и выполнить тесты лексера, парсера и исполнителя
+#   make format   привести исходники к .clang-format
+#   make tidy     статический анализ clang-tidy
+#   make clean    удалить сборку
 
-CSTD ?= $(shell echo 'int main(void){return 0;}' | \
-	$(CC) -std=c23 -x c -fsyntax-only - 2>/dev/null && echo c23 || echo c2x)
+.DEFAULT_GOAL := all
+CC      ?= gcc
+STD     := -std=c2x -D_POSIX_C_SOURCE=200809L
+WARN    := -Wall -Wextra
+SRC     := $(wildcard src/*.c)
+HDR     := $(wildcard src/*.h)
+NAME    := mysh
 
-BASE_FLAGS := -std=$(CSTD) -Wall -Wextra -D_POSIX_C_SOURCE=200809L
-CFLAGS  ?= -O2
-LDFLAGS ?=
+# флаги двух вариантов сборки; объекты каждого лежат в своём каталоге build/<вариант>/
+OPT_release := -O2
+OPT_debug   := -O0 -g -fno-omit-frame-pointer -fsanitize=address,undefined
 
-TARGET := mysh
-SRCS    := $(wildcard src/*.c)
-OBJS    := $(patsubst src/%.c,build/%.o,$(SRCS))
+define build_rule
+build/$(1)/%.o: src/%.c $$(HDR)
+	@mkdir -p $$(dir $$@)
+	$$(CC) $$(STD) $$(WARN) $$(OPT_$(1)) $$(CFLAGS) -Isrc -c $$< -o $$@
 
-.PHONY: all debug clean
+build/$(1)/$(NAME): $$(patsubst src/%.c,build/$(1)/%.o,$$(SRC))
+	$$(CC) $$^ -o $$@ $$(OPT_$(1)) $$(LDFLAGS)
+endef
+$(eval $(call build_rule,release))
+$(eval $(call build_rule,debug))
 
-all: $(TARGET)
+.PHONY: all debug test format tidy clean
 
-debug:
-	$(MAKE) clean
-	$(MAKE) $(TARGET) CFLAGS='-g -O0 -fsanitize=address,undefined' \
-		LDFLAGS='-fsanitize=address,undefined'
+all: build/release/$(NAME)
+	cp $< $(NAME)
 
-$(TARGET): $(OBJS)
-	$(CC) $(LDFLAGS) -o $@ $^
+debug: build/debug/$(NAME)
+	cp $< $(NAME)
 
-build/%.o: src/%.c | build
-	$(CC) $(BASE_FLAGS) $(CFLAGS) -MMD -MP -c -o $@ $<
+# тесты берут ./mysh из корня; SAN=1 пропускает проверку ulimit -v (ASan резервирует много памяти)
+test: all
+	bash tests/test_lexer.sh
+	bash tests/test_parser.sh
+	bash tests/test_exec.sh
 
-build:
-	mkdir -p build
+format:
+	clang-format -i $(SRC) $(HDR)
+
+tidy:
+	clang-tidy $(SRC) -- $(STD) -Isrc
 
 clean:
-	rm -rf build $(TARGET)
-
--include $(OBJS:.o=.d)
+	rm -rf build $(NAME)

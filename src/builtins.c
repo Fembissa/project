@@ -19,7 +19,7 @@ enum { ST_FAIL = 1, ST_USAGE = 2 }; // коды возврата
 #define err(...) fprintf(stderr, "mysh: " __VA_ARGS__)
 
 // cd [dir]: без аргумента - в HOME; аргумент не больше одного
-static int builtin_cd(UNUSED Shell *sh, int argc, char **argv){
+static int builtin_cd(UNUSED Shell *sh, int argc, char **argv) {
     const char *dir = argc > 1 ? argv[1] : getenv("HOME");
     if (argc > 2)
         err("cd: too many arguments\n");
@@ -33,7 +33,7 @@ static int builtin_cd(UNUSED Shell *sh, int argc, char **argv){
 }
 
 // pwd: абсолютный путь (getcwd)
-static int builtin_pwd(UNUSED Shell *sh, int argc, char **argv){
+static int builtin_pwd(UNUSED Shell *sh, int argc, char **argv) {
     char cwd[PATH_MAX];
     if (argc > 1 && argv[1][0] == '-' && argv[1][1] != '\0') { // опций нет (как в bash: код 2)
         err("pwd: %s: invalid option\n", argv[1]);
@@ -48,10 +48,10 @@ static int builtin_pwd(UNUSED Shell *sh, int argc, char **argv){
 }
 
 // echo [-n] [аргументы]: через пробел, в конце перевод строки; \n, \t не обрабатываются
-static int builtin_echo(UNUSED Shell *sh, int argc, char **argv){
+static int builtin_echo(UNUSED Shell *sh, int argc, char **argv) {
     int i = 1;
     bool newline = true;
-    while (i < argc && argv[i][0] == '-' && argv[i][1] == 'n' && // "-n", "-nn" ... как в bash
+    while (i < argc && argv[i][0] == '-' && argv[i][1] == 'n' &&
            argv[i][1 + strspn(argv[i] + 1, "n")] == '\0') {
         newline = false;
         i++;
@@ -63,15 +63,15 @@ static int builtin_echo(UNUSED Shell *sh, int argc, char **argv){
     return 0;
 }
 
-static int builtin_help(UNUSED Shell *sh, UNUSED int argc, UNUSED char **argv){
+static int builtin_help(UNUSED Shell *sh, UNUSED int argc, UNUSED char **argv) {
     puts("cd [dir]  pwd  echo [-n] ...  help  exit [code]  exec [cmd ...]  umask [mask]\n"
          "jobs  fg [%n]  bg [%n]  wait [pid | %n]  disown [%n]  kill [-s SIG | -SIG] pid | %n ...\n"
          "Built-in commands run inside the shell itself; see the project report for details.");
     return 0;
 }
 
-// Можно ли выйти? При остановленных заданиях первая попытка только предупреждает (ТЗ).
-bool shell_may_exit(Shell *sh){
+// Можно ли выйти? При остановленных заданиях первая попытка только предупреждает .
+bool shell_may_exit(Shell *sh) {
     if (sh->interactive && !sh->exit_warned && jobs_has_stopped()) {
         err("exit: there are stopped jobs\n");
         sh->exit_warned = true; // вторая попытка подряд выйдет
@@ -80,9 +80,9 @@ bool shell_may_exit(Shell *sh){
     return true;
 }
 
-// exit [code]: сама exit() не вызывает, а просит об этом (exit_requested): main выйдет сам и
-// освободит память. Без аргумента - код последней команды (ТЗ); код приводится к 0..255.
-static int builtin_exit(Shell *sh, int argc, char **argv){
+// exit [code]: сама exit() не вызывает, а просит об этом: main выйдет сам и
+// освободит память. Без аргумента - код последней команды; код приводится к 0..255.
+static int builtin_exit(Shell *sh, int argc, char **argv) {
     char *end;
     errno = 0;
     long v = argc > 1 ? strtol(argv[1], &end, 10) : sh->last_status;
@@ -100,8 +100,8 @@ static int builtin_exit(Shell *sh, int argc, char **argv){
 }
 
 // exec [команда [аргументы]]: перенаправления уже применены и не восстанавливаются
-// (см. exec_builtin). Вернуться отсюда можно только при ошибке запуска.
-static int builtin_exec(Shell *sh, int argc, char **argv){
+// Вернуться отсюда можно только при ошибке запуска.
+static int builtin_exec(Shell *sh, int argc, char **argv) {
     if (argc == 1)
         return 0;
     fflush(NULL);
@@ -114,8 +114,9 @@ static int builtin_exec(Shell *sh, int argc, char **argv){
     return st;
 }
 
-// umask [маска]: без аргумента печатает маску (4 цифры), с аргументом - устанавливает (восьмеричное)
-static int builtin_umask(UNUSED Shell *sh, int argc, char **argv){
+// umask [маска]: без аргумента печатает маску (4 цифры), с аргументом - устанавливает
+// (восьмеричное)
+static int builtin_umask(UNUSED Shell *sh, int argc, char **argv) {
     mode_t cur = umask(0); // прочитать маску можно только установив новую
     umask(cur);
     if (argc == 1) {
@@ -133,29 +134,32 @@ static int builtin_umask(UNUSED Shell *sh, int argc, char **argv){
 }
 
 // jobs, fg, bg, wait, disown - обёртки над таблицей заданий (jobs.c); аргумент - %n или pid
-#define JOB_BUILTIN(fn, call, name)                          \
-    static int fn(UNUSED Shell *sh, int argc, char **argv)   \
-    {                                                        \
-        if (argc > 2) {                                      \
-            err(name ": too many arguments\n");              \
-            return ST_FAIL;                                  \
-        }                                                    \
-        return call(argc > 1 ? argv[1] : NULL);              \
+#define JOB_BUILTIN(fn, call, name)                                                                \
+    static int fn(UNUSED Shell *sh, int argc, char **argv) {                                       \
+        if (argc > 2) {                                                                            \
+            err(name ": too many arguments\n");                                                    \
+            return ST_FAIL;                                                                        \
+        }                                                                                          \
+        return call(argc > 1 ? argv[1] : NULL);                                                    \
     }
 JOB_BUILTIN(builtin_fg, jobs_fg, "fg")
 JOB_BUILTIN(builtin_bg, jobs_bg, "bg")
 JOB_BUILTIN(builtin_wait, jobs_wait, "wait")
 JOB_BUILTIN(builtin_disown, jobs_disown, "disown")
 
-static int builtin_jobs(UNUSED Shell *sh, UNUSED int argc, UNUSED char **argv){
+static int builtin_jobs(UNUSED Shell *sh, UNUSED int argc, UNUSED char **argv) {
     return jobs_print_list();
 }
 
 // сигнал по номеру (9) или имени (TERM, SIGTERM); -1 - не распознан
-static int parse_signal(const char *spec){
-    static const struct { const char *name; int sig; } NAMES[] = {
-        {"HUP", SIGHUP}, {"INT", SIGINT}, {"QUIT", SIGQUIT}, {"KILL", SIGKILL}, {"TERM", SIGTERM},
-        {"STOP", SIGSTOP}, {"TSTP", SIGTSTP}, {"CONT", SIGCONT}, {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
+static int parse_signal(const char *spec) {
+    static const struct {
+        const char *name;
+        int sig;
+    } NAMES[] = {
+        {"HUP", SIGHUP},   {"INT", SIGINT},   {"QUIT", SIGQUIT}, {"KILL", SIGKILL},
+        {"TERM", SIGTERM}, {"STOP", SIGSTOP}, {"TSTP", SIGTSTP}, {"CONT", SIGCONT},
+        {"USR1", SIGUSR1}, {"USR2", SIGUSR2},
     };
     char *end;
     long num = strtol(spec, &end, 10);
@@ -170,7 +174,7 @@ static int parse_signal(const char *spec){
 }
 
 // kill [-s СИГНАЛ | -СИГНАЛ] цель ...; цель - pid или %n. Ошибка одной цели не мешает остальным.
-static int builtin_kill(UNUSED Shell *sh, int argc, char **argv){
+static int builtin_kill(UNUSED Shell *sh, int argc, char **argv) {
     int sig = SIGTERM, i = 1, status = 0;
     if (i < argc && argv[i][0] == '-' && argv[i][1] != '\0') {
         bool s_flag = strcmp(argv[i], "-s") == 0; // "-s СИГНАЛ" или "-СИГНАЛ"
@@ -205,15 +209,18 @@ static int builtin_kill(UNUSED Shell *sh, int argc, char **argv){
     return status;
 }
 
-static const struct { const char *name; BuiltinFn fn; } TABLE[] = {
-    {"cd", builtin_cd},         {"pwd", builtin_pwd},     {"echo", builtin_echo},
-    {"help", builtin_help},     {"exit", builtin_exit},   {"exec", builtin_exec},
-    {"umask", builtin_umask},   {"jobs", builtin_jobs},   {"fg", builtin_fg},
-    {"bg", builtin_bg},         {"kill", builtin_kill},   {"wait", builtin_wait},
+static const struct {
+    const char *name;
+    BuiltinFn fn;
+} TABLE[] = {
+    {"cd", builtin_cd},         {"pwd", builtin_pwd},   {"echo", builtin_echo},
+    {"help", builtin_help},     {"exit", builtin_exit}, {"exec", builtin_exec},
+    {"umask", builtin_umask},   {"jobs", builtin_jobs}, {"fg", builtin_fg},
+    {"bg", builtin_bg},         {"kill", builtin_kill}, {"wait", builtin_wait},
     {"disown", builtin_disown},
 };
 
-BuiltinFn find_builtin(const char *name){
+BuiltinFn find_builtin(const char *name) {
     for (size_t i = 0; i < sizeof TABLE / sizeof *TABLE; i++) {
         if (strcmp(name, TABLE[i].name) == 0)
             return TABLE[i].fn;

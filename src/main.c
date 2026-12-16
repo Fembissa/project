@@ -1,6 +1,4 @@
 // main.c - точка входа: разбор аргументов и главный цикл чтения команд.
-// Режимы: mysh (интерактивный), mysh -c 'команда', mysh < файл, а также отладочные
-// --dump-tokens и --dump-ast.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,13 +19,12 @@ typedef enum { MODE_NONE, MODE_DUMP_TOKENS, MODE_DUMP_AST } Mode;
 typedef enum {
     CMD_OK,
     CMD_INCOMPLETE, // ввод не закончен (кавычка, '\' в конце строки, скобка)
-    CMD_ERROR // синтаксическая ошибка
+    CMD_ERROR       // синтаксическая ошибка
 } CmdStatus;
 
 // Обрабатывает одну команду: лексер -> (парсер) -> печать или исполнитель.
 // При CMD_INCOMPLETE и CMD_ERROR в err лежит текст ошибки.
-static CmdStatus process_command(const char *text, Mode mode, char *err, Shell *sh)
-{
+static CmdStatus process_command(const char *text, Mode mode, char *err, Shell *sh) {
     TokenList tokens;
     LexStatus ls = lex(text, &tokens);
     if (ls != LEX_OK) {
@@ -59,15 +56,14 @@ static CmdStatus process_command(const char *text, Mode mode, char *err, Shell *
 }
 
 // Добавляет строку к накопленной команде.
-static void append_line(char **input, size_t *len, const char *line, size_t n){
+static void append_line(char **input, size_t *len, const char *line, size_t n) {
     *input = xrealloc(*input, *len + n + 1);
     memcpy(*input + *len, line, n);
     *len += n;
     (*input)[*len] = '\0';
 }
 
-int main(int argc, char **argv)
-{
+int main(int argc, char **argv) {
     Mode mode = MODE_NONE;
     const char *command = NULL;
 
@@ -119,7 +115,8 @@ int main(int argc, char **argv)
             st = process_command(input, mode, err, &sh);
             if (st == CMD_INCOMPLETE)
                 continue; // команда не закончена: читаем следующую строку
-            if (st == CMD_ERROR && sh.interactive) { // в интерактивном режиме ошибка не прерывает работу
+            if (st == CMD_ERROR &&
+                sh.interactive) { // в интерактивном режиме ошибка не прерывает работу
                 fprintf(stderr, "mysh: %s\n", err);
                 sh.last_status = EXIT_SYNTAX;
                 st = CMD_OK;

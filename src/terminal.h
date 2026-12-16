@@ -3,9 +3,9 @@
 #define MY_TERMINAL_H
 
 typedef enum {
-    TERM_OK,   // строка введена (без '\n')
-    TERM_EOF,  // Ctrl-D на пустой строке или конец ввода
-    TERM_INTR  // Ctrl-C: строка отброшена
+    TERM_OK,  // строка введена (без '\n')
+    TERM_EOF, // Ctrl-D на пустой строке или конец ввода
+    TERM_INTR // Ctrl-C: строка отброшена
 } TermStatus;
 
 // Читает строку со стандартного ввода (терминала). Приглашение и эхо выводятся в stderr.

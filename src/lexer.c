@@ -12,13 +12,12 @@
 static bool is_meta(char c);
 static void skip_blanks(const char *s, size_t *i, size_t *cont_end);
 static size_t read_operator(const char *s, TokenType *type);
-static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk,
-            size_t *cont_end, bool *quoted);
+static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk, size_t *cont_end,
+                           bool *quoted);
 
 // главная функция
-LexStatus lex(const char *s, TokenList *out)
-{
-    
+LexStatus lex(const char *s, TokenList *out) {
+
     *out = (TokenList){0};
 
     char *word = xmalloc(strlen(s) + 1); // буфер для текста слова
@@ -26,7 +25,7 @@ LexStatus lex(const char *s, TokenList *out)
 
     size_t i = 0;
     size_t cont_end = (size_t)-1; // "склеек ещё не было"
-    size_t prev_end = 0; // где закончилась предыдущая лексема
+    size_t prev_end = 0;          // где закончилась предыдущая лексема
     LexStatus st = LEX_OK;
 
     for (;;) {
@@ -68,20 +67,19 @@ LexStatus lex(const char *s, TokenList *out)
         if (type == TOK_EOF)
             break;
     }
+    free(word);
     free(mask);
     if (st != LEX_OK)
         token_list_free(out);
     return st;
 }
 
-bool lex_status_is_incomplete(LexStatus status)
-{
+bool lex_status_is_incomplete(LexStatus status) {
     return status == LEX_UNCLOSED_QUOTE || status == LEX_CONTINUATION ||
            status == LEX_UNCLOSED_SUBST;
 }
 
-const char *lex_status_message(LexStatus status)
-{
+const char *lex_status_message(LexStatus status) {
     switch (status) {
     case LEX_OK:
         return "no error";
@@ -97,21 +95,18 @@ const char *lex_status_message(LexStatus status)
 
 // символы и пробелы
 
-static bool is_blank(char c)
-{
+static bool is_blank(char c) {
     return c == ' ' || c == '\t';
 }
 
 // метасимволы: вне кавычек разделяют слова
-static bool is_meta(char c)
-{
+static bool is_meta(char c) {
     return c != '\0' && (is_blank(c) || strchr("\n|&;()<>", c) != NULL);
 }
 
 // Пропускает пробелы, табуляции и "\<перевод строки>" (склейка строк)
 // *cont_end запоминает, где закончилась последняя склейка
-static void skip_blanks(const char *s, size_t *i, size_t *cont_end)
-{
+static void skip_blanks(const char *s, size_t *i, size_t *cont_end) {
     for (;;) {
         if (is_blank(s[*i])) {
             (*i)++;
@@ -132,21 +127,20 @@ static const struct {
     const char *text;
     TokenType type;
 } OPS[] = {
-    {"&>>", TOK_AMPDGREAT}, {"&&", TOK_AND}, {"||", TOK_OR},
-    {"|&", TOK_PIPE_AMP}, {">>", TOK_DGREAT}, {"<>", TOK_LESSGREAT},
-    {"&>", TOK_AMPGREAT}, {"|", TOK_PIPE}, {"&", TOK_AMP}, {";", TOK_SEMI},
-    {"(", TOK_LPAREN}, {")", TOK_RPAREN}, {"<", TOK_LESS}, {">", TOK_GREAT},
+    {"&>>", TOK_AMPDGREAT}, {"&&", TOK_AND},       {"||", TOK_OR},       {"|&", TOK_PIPE_AMP},
+    {">>", TOK_DGREAT},     {"<>", TOK_LESSGREAT}, {"&>", TOK_AMPGREAT}, {"|", TOK_PIPE},
+    {"&", TOK_AMP},         {";", TOK_SEMI},       {"(", TOK_LPAREN},    {")", TOK_RPAREN},
+    {"<", TOK_LESS},        {">", TOK_GREAT},
 };
 
 // Читает оператор в начале s: возвращает его длину и вид в *type.
-static size_t read_operator(const char *s, TokenType *type)
-{
+static size_t read_operator(const char *s, TokenType *type) {
     for (size_t k = 0; k < COUNT(OPS); k++) {
         size_t n = strlen(OPS[k].text);
         if (strncmp(s, OPS[k].text, n) == 0) {
             *type = OPS[k].type;
             return n;
-        } 
+        }
     }
     return 0;
 }
@@ -155,17 +149,17 @@ static size_t read_operator(const char *s, TokenType *type)
 // Состояния при чтении слова
 
 typedef enum {
-    WORD_PLAIN, // вне кавычек
+    WORD_PLAIN,  // вне кавычек
     WORD_SINGLE, // внутри '...'
-    WORD_DOUBLE // внутри "..."
+    WORD_DOUBLE  // внутри "..."
 } WordState;
 
 // Карта слова: для каждого символа текста один символ карты. Она нужна
 // исполнителю, чтобы знать, что с символом можно делать при раскрытии:
-#define M_PLAIN 'p' // вне кавычек: можно подставлять, делить на слова, раскрывать шаблон
-#define M_DQUOTE 'd' // в "...": можно подставлять, но не делить и не раскрывать
+#define M_PLAIN 'p'   // вне кавычек: можно подставлять, делить на слова, раскрывать шаблон
+#define M_DQUOTE 'd'  // в "...": можно подставлять, но не делить и не раскрывать
 #define M_LITERAL 's' // в '...' или после '\': только буквально
-#define M_RAW 'r' // внутри $( ... ): исходный текст команды, не трогаем
+#define M_RAW 'r'     // внутри $( ... ): исходный текст команды, не трогаем
 // После символов слова в карте стоит ещё один: 'q' - в слове были кавычки
 // (пустое "" - тоже слово), 'n' - не было.
 
@@ -173,7 +167,7 @@ typedef enum {
 
 // s[i] == '(' после '$'. Возвращает индекс после парной ')' или NPOS.
 // Учитывает вложенные скобки, кавычки и экранирование (грамматика balanced).
-static size_t scan_subst(const char *s, size_t i){
+static size_t scan_subst(const char *s, size_t i) {
     int depth = 0;
     for (; s[i] != '\0'; i++) {
         char c = s[i];
@@ -211,9 +205,8 @@ static size_t scan_subst(const char *s, size_t i){
 // WORD_PLAIN  : '\' экранирует следующий символ; метасимвол кончает слово.
 // "$(...)" (и в WORD_PLAIN, и в WORD_DOUBLE) копируется целиком как есть.
 
-static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk,
-            size_t *cont_end, bool *quoted)
-{
+static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk, size_t *cont_end,
+                           bool *quoted) {
     size_t i = *pos;
     WordState state = WORD_PLAIN;
 
@@ -230,7 +223,7 @@ static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk,
                 PUT(c, M_LITERAL);
         } else if (c == '\\' && s[i + 1] == '\n') { // склейка строк
             i++;
-            
+
             *cont_end = i + 1;
         } else if (c == '$' && s[i + 1] == '(') { // подстановка команды
             size_t end = scan_subst(s, i + 1);
@@ -243,8 +236,7 @@ static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk,
         } else if (state == WORD_DOUBLE) {
             if (c == '"')
                 state = WORD_PLAIN;
-            else if (c == '\\' && (s[i + 1] == '"' || s[i + 1] == '\\' ||
-                                   s[i + 1] == '$'))
+            else if (c == '\\' && (s[i + 1] == '"' || s[i + 1] == '\\' || s[i + 1] == '$'))
                 PUT(s[++i], M_LITERAL);
             else
                 PUT(c, M_DQUOTE);
@@ -257,7 +249,7 @@ static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk,
             state = WORD_DOUBLE;
             *quoted = true;
         } else if (c == '\\' && s[i + 1] != '\0') {
-            PUT(s[++i], M_LITERAL);PUT(s[++i], M_LITERAL);
+            PUT(s[++i], M_LITERAL);
             *quoted = true;
         } else {
             PUT(c, M_PLAIN); // обычный символ (или '\' в самом конце ввода)
@@ -270,11 +262,10 @@ static LexStatus read_word(const char *s, size_t *pos, char *out, char *mk,
     *mk = '\0';
 #undef PUT
     *pos = i;
-    
+
     return state == WORD_PLAIN ? LEX_OK : LEX_UNCLOSED_QUOTE;
 }
-static void *or_die(void *p)
-{
+static void *or_die(void *p) {
     if (p == NULL) {
         fputs("mysh: out of memory\n", stderr);
         exit(EXIT_FAILURE);
@@ -282,17 +273,14 @@ static void *or_die(void *p)
     return p;
 }
 
-void *xmalloc(size_t size)
-{
+void *xmalloc(size_t size) {
     return or_die(malloc(size));
 }
 
-void *xrealloc(void *ptr, size_t size)
-{
+void *xrealloc(void *ptr, size_t size) {
     return or_die(realloc(ptr, size));
 }
 
-char *xstrdup(const char *s)
-{
+char *xstrdup(const char *s) {
     return or_die(strdup(s));
 }

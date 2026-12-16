@@ -3,7 +3,6 @@
 // Внешняя программа: fork создаёт копию процесса, в копии execve заменяет образ на программу,
 // родитель регистрирует задание и ждёт его (jobs.c). Встроенные команды (cd, exit ...)
 // выполняются в самом shell: иначе изменился бы только дочерний процесс.
-// Главная функция - первая, вспомогательные ниже.
 
 #include "exec.h"
 #include "builtins.h"
@@ -29,7 +28,7 @@ static int exec_simple(Shell *sh, const Node *node);
 static int exec_job(Shell *sh, const Node *node, bool bg);
 
 // главная функция
-int exec_node(Shell *sh, const Node *node){
+int exec_node(Shell *sh, const Node *node) {
     const Sequence *s = &node->seq; // для ANDOR и LIST
     int st;
     switch (node->type) {
@@ -54,23 +53,23 @@ int exec_node(Shell *sh, const Node *node){
             sh->last_status = st;
         }
         return st;
-    case NODE_GROUP: // { список; } - доп 6, в базе нет
+    case NODE_GROUP: // { список; } 
         break;
     }
     err("this construct is not supported\n");
     return ST_FAIL;
 }
 
-// ---- перенаправления и дескрипторы ----
+// перенаправления и дескрипторы
 
 // закрывает дескриптор (отрицательный пропускается), об ошибке сообщает
-static void close_fd(int fd){
+static void close_fd(int fd) {
     if (fd >= 0 && close(fd) < 0)
         err("close: %s\n", strerror(errno));
 }
 
 // dup2 с повтором при EINTR; 0 или -1
-static int dup_to(int from, int to){
+static int dup_to(int from, int to) {
     while (dup2(from, to) < 0) {
         if (errno != EINTR)
             return -1;
@@ -79,7 +78,7 @@ static int dup_to(int from, int to){
 }
 
 // делает дескриптор to копией from и закрывает from; 0 или -1
-static int move_fd(int from, int to){
+static int move_fd(int from, int to) {
     if (from == to) // уже на месте: закрывать нельзя
         return 0;
     int rc = dup_to(from, to);
@@ -88,19 +87,27 @@ static int move_fd(int from, int to){
 }
 
 // Применяет перенаправления слева направо; 0 или -1 (сообщение уже напечатано).
-static int apply_redirections(const RedirList *redirs){
+static int apply_redirections(const RedirList *redirs) {
     for (size_t i = 0; i < redirs->count; i++) {
         const Redir *r = &redirs->items[i];
         int flags = O_WRONLY | O_CREAT | O_TRUNC; // > и &>
         switch (r->type) {
-        case REDIR_IN: flags = O_RDONLY; break;
-        case REDIR_RDWR: flags = O_RDWR | O_CREAT; break; // создать, но не обрезать
-        case REDIR_APPEND: case REDIR_APPEND_ERR: flags = O_WRONLY | O_CREAT | O_APPEND; break;
-        default: break;
+        case REDIR_IN:
+            flags = O_RDONLY;
+            break;
+        case REDIR_RDWR:
+            flags = O_RDWR | O_CREAT;
+            break; // создать, но не обрезать
+        case REDIR_APPEND:
+        case REDIR_APPEND_ERR:
+            flags = O_WRONLY | O_CREAT | O_APPEND;
+            break;
+        default:
+            break;
         }
         int fd;
         do
-            fd = open(r->file, flags | O_CLOEXEC, 0666); // права 0666 с учётом umask (ТЗ)
+            fd = open(r->file, flags | O_CLOEXEC, 0666); // права 0666 с учётом umask 
         while (fd < 0 && errno == EINTR);
         if (fd < 0) {
             err("%s: %s\n", r->file, strerror(errno));
@@ -124,7 +131,7 @@ static int apply_redirections(const RedirList *redirs){
 
 // Сохранение stdin / stdout / stderr на время встроенной команды в самом shell.
 enum { SAVE_MIN_FD = 10 }; // копии прячем подальше от 0, 1, 2
-static int save_fds(int saved[3]){
+static int save_fds(int saved[3]) {
     for (int i = 0; i < 3; i++) {
         saved[i] = fcntl(i, F_DUPFD_CLOEXEC, SAVE_MIN_FD);
         if (saved[i] < 0 && errno != EBADF) { // EBADF: дескриптор был закрыт - не ошибка
@@ -137,17 +144,17 @@ static int save_fds(int saved[3]){
     return 0;
 }
 
-static void restore_fds(int saved[3]){
+static void restore_fds(int saved[3]) {
     for (int i = 0; i < 3; i++) {
         if (saved[i] >= 0 && move_fd(saved[i], i) < 0)
             err("restoring descriptor %d: %s\n", i, strerror(errno));
     }
 }
 
-// ---- запуск программы ----
+// запуск программы
 
 // Завершает дочерний процесс: возврата в цикл shell быть не должно.
-[[noreturn]] static void child_exit(int status){
+[[noreturn]] static void child_exit(int status) {
     fflush(NULL); // _exit сам не сбрасывает буферы stdio
     _exit(status);
 }
@@ -156,14 +163,14 @@ static void restore_fds(int saved[3]){
 // неверном формате файла запустил бы его через /bin/sh и вернул 0, а ТЗ требует 126.
 // Возвращает управление только при ошибке: причина напечатана, результат - код 126 (найдена,
 // но не запускается) или 127 (не найдена).
-int exec_program(char **argv){
+int exec_program(char **argv) {
     const char *name = argv[0], *path = getenv("PATH");
-    if (*name == '\0') { // пустое имя ('' или ""): как в bash - "command not found"
+    if (*name == '\0') { // пустое имя ('' или "")
         err(": command not found\n");
         return ST_NOT_FOUND;
     }
     bool slash = strchr(name, '/') != NULL; // имя с "/" ищется без PATH
-    int fail = ENOENT; // ENOENT - нигде не нашли
+    int fail = ENOENT;                      // ENOENT - нигде не нашли
     char file[PATH_MAX];
 
     for (const char *dir = path ? path : DEFAULT_PATH; dir != NULL;) {
@@ -179,18 +186,20 @@ int exec_program(char **argv){
     return fail == ENOENT ? ST_NOT_FOUND : ST_CANNOT_EXEC;
 }
 
-// ---- процессы заданий ----
+// процессы заданий
 
 // Встроенная команда выполняется в самом shell (без fork). Перенаправления применяются
-// здесь же: stdin, stdout и stderr сохраняются и после команды ВСЕГДА возвращаются.
-// Исключение - exec: её перенаправления остаются навсегда (ТЗ).
-static int exec_builtin(Shell *sh, const SimpleCommand *s, BuiltinFn fn){
+// здесь же: stdin, stdout и stderr сохраняются и после команды всегда возвращаются.
+// Исключение - exec: её перенаправления остаются навсегда 
+static int exec_builtin(Shell *sh, const SimpleCommand *s, BuiltinFn fn) {
     bool save = s->redirs.count > 0 && fn != find_builtin("exec");
     int saved[3];
     if (save && save_fds(saved) < 0)
         return ST_FAIL;
-    int status = apply_redirections(&s->redirs) < 0 ? ST_FAIL : fn(sh, (int)s->argc, s->argv); // ТЗ: ошибка файла - код 1
-    if (fflush(stdout) != 0 || ferror(stdout)) { // пока stdout ещё перенаправлен
+    int status = apply_redirections(&s->redirs) < 0
+                     ? ST_FAIL
+                     : fn(sh, (int)s->argc, s->argv); // ошибка файла - код 1
+    if (fflush(stdout) != 0 || ferror(stdout)) {      // пока stdout ещё перенаправлен
         err("%s: write error: %s\n", s->argv[0], strerror(errno));
         clearerr(stdout);
         status = status ? status : ST_FAIL;
@@ -201,7 +210,7 @@ static int exec_builtin(Shell *sh, const SimpleCommand *s, BuiltinFn fn){
 }
 
 // Простая команда: встроенная - в самом shell, остальное - внешней программой как задание.
-static int exec_simple(Shell *sh, const Node *node){
+static int exec_simple(Shell *sh, const Node *node) {
     const char *name = node->simple.argv[0];
     if (strcmp(name, "exit") != 0)
         sh->exit_warned = false; // предупреждение действует на ближайший exit подряд
@@ -213,7 +222,7 @@ static int exec_simple(Shell *sh, const Node *node){
 // Подоболочка выполняет в этом процессе весь свой список, поэтому её cd и exit родителя
 // не затрагивают; встроенная в конвейере или в фоне тоже работает здесь, а не в shell.
 // err_to_out - оператор "|&": stderr туда же, куда stdout (после своих перенаправлений).
-[[noreturn]] static void child_run(Shell *sh, const Node *node, bool err_to_out){
+[[noreturn]] static void child_run(Shell *sh, const Node *node, bool err_to_out) {
     bool simple = node->type == NODE_SIMPLE;
     if (!simple && node->type != NODE_SUBSHELL)
         child_exit(exec_node(sh, node)); // например "a && b &": цепочка целиком
@@ -233,7 +242,7 @@ static int exec_simple(Shell *sh, const Node *node){
 // Запускает node в дочернем процессе. in_fd / out_fd станут его stdin / stdout (-1: не трогать),
 // unused - ненужный ему конец канала, pgid - группа задания (0: создать новую), bg - фон.
 static pid_t spawn(Shell *sh, const Node *node, int in_fd, int out_fd, int unused, pid_t pgid,
-                   bool bg, bool err_to_out){
+                   bool bg, bool err_to_out) {
     fflush(NULL); // иначе несброшенный буфер stdio попадёт и в копию процесса
     pid_t pid = fork();
     if (pid != 0) {
@@ -250,12 +259,15 @@ static pid_t spawn(Shell *sh, const Node *node, int in_fd, int out_fd, int unuse
             tcsetpgrp(STDIN_FILENO, getpgrp());
     }
     sh->interactive = false;
-    jobs_child_reset(); // сигналы по умолчанию, чужие задания не наши
+    jobs_child_reset();           // сигналы по умолчанию, чужие задания не наши
     if (bg && !was_interactive) { // фоновая команда без терминала не слушает Ctrl-C и stdin
         signal(SIGINT, SIG_IGN);
         signal(SIGQUIT, SIG_IGN);
-        if (in_fd < 0 && (in_fd = open("/dev/null", O_RDONLY)) < 0)
-            child_exit(ST_FAIL);
+        if (in_fd < 0) {
+            in_fd = open("/dev/null", O_RDONLY);
+            if (in_fd < 0)
+                child_exit(ST_FAIL);
+        }
     }
     close_fd(unused);
     if ((in_fd >= 0 && move_fd(in_fd, STDIN_FILENO) < 0) ||
@@ -270,9 +282,9 @@ static pid_t spawn(Shell *sh, const Node *node, int in_fd, int out_fd, int unuse
 // сразу, stdout каждого соединён через pipe со stdin следующего. Каждый процесс держит
 // открытыми только свои концы каналов: иначе читающий не получит конец файла и конвейер
 // зависнет. Все процессы - в одной группе. Код - у последней команды. bg: не ждать (код 0).
-static int exec_job(Shell *sh, const Node *node, bool bg){
+static int exec_job(Shell *sh, const Node *node, bool bg) {
     bool multi = node->type == NODE_PIPELINE;
-    if (multi && (node->seq.negate || node->seq.timed)) { // "!" и "time" - допы 6 и 7
+    if (multi && (node->seq.negate || node->seq.timed)) { 
         err("! and time are not supported\n");
         return ST_FAIL;
     }
@@ -288,8 +300,8 @@ static int exec_job(Shell *sh, const Node *node, bool bg){
         }
         // "|&" относится к ПИШУЩЕЙ команде: ей нужно 2>&1 в канал
         bool both = multi && i + 1 < n && node->seq.ops[i] == OP_PIPE_ERR;
-        pid_t pid = spawn(sh, multi ? node->seq.items[i] : node, prev_read, fds[1], fds[0], pgid,
-                          bg, both);
+        pid_t pid =
+            spawn(sh, multi ? node->seq.items[i] : node, prev_read, fds[1], fds[0], pgid, bg, both);
         close_fd(prev_read); // родителю эти концы больше не нужны
         close_fd(fds[1]);
         prev_read = fds[0]; // его получит следующая команда
