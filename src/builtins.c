@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -66,6 +67,7 @@ static int builtin_echo(UNUSED Shell *sh, int argc, char **argv) {
 static int builtin_help(UNUSED Shell *sh, UNUSED int argc, UNUSED char **argv) {
     puts("cd [dir]  pwd  echo [-n] ...  help  exit [code]  exec [cmd ...]  umask [mask]\n"
          "jobs  fg [%n]  bg [%n]  wait [pid | %n]  disown [%n]  kill [-s SIG | -SIG] pid | %n ...\n"
+         "test expr  ulimit -n|-t|-v [value]\n"
          "Built-in commands run inside the shell itself; see the project report for details.");
     return 0;
 }
@@ -209,6 +211,164 @@ static int builtin_kill(UNUSED Shell *sh, int argc, char **argv) {
     return status;
 }
 
+// test выражение (доп 6): код 0 - истинно, 1 - ложно, 2 - ошибка в выражении
+enum { ST_TRUE = 0, ST_FALSE = 1, ST_ERROR = 2 };
+
+static bool parse_int(const char *s, long long *out) {
+    char *end;
+    errno = 0;
+    *out = strtoll(s, &end, 10);
+    return *s != '\0' && *end == '\0' && errno != ERANGE;
+}
+
+// унарный оператор: -e -f -d -r -w -x -z -n; *bad = true, если оператор неизвестен
+static bool unary_op(const char *op, const char *arg, bool *bad) {
+    struct stat st;
+    bool ok = stat(arg, &st) == 0;
+    if (strcmp(op, "-e") == 0)
+        return ok;
+    if (strcmp(op, "-f") == 0)
+        return ok && S_ISREG(st.st_mode);
+    if (strcmp(op, "-d") == 0)
+        return ok && S_ISDIR(st.st_mode);
+    if (strcmp(op, "-r") == 0)
+        return access(arg, R_OK) == 0;
+    if (strcmp(op, "-w") == 0)
+        return access(arg, W_OK) == 0;
+    if (strcmp(op, "-x") == 0)
+        return access(arg, X_OK) == 0;
+    if (strcmp(op, "-z") == 0)
+        return *arg == '\0';
+    if (strcmp(op, "-n") == 0)
+        return *arg != '\0';
+    *bad = true;
+    return false;
+}
+
+static bool is_binary(const char *op) {
+    static const char *const OPS[] = {"=", "!=", "-eq", "-ne", "-lt", "-le", "-gt", "-ge"};
+    for (size_t i = 0; i < sizeof OPS / sizeof *OPS; i++) {
+        if (strcmp(op, OPS[i]) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool binary_op(const char *a, const char *op, const char *b, bool *bad) {
+    if (strcmp(op, "=") == 0)
+        return strcmp(a, b) == 0;
+    if (strcmp(op, "!=") == 0)
+        return strcmp(a, b) != 0;
+    long long x, y;
+    if (!parse_int(a, &x) || !parse_int(b, &y)) {
+        err("test: integer expression expected\n");
+        *bad = true;
+        return false;
+    }
+    if (strcmp(op, "-eq") == 0)
+        return x == y;
+    if (strcmp(op, "-ne") == 0)
+        return x != y;
+    if (strcmp(op, "-lt") == 0)
+        return x < y;
+    if (strcmp(op, "-le") == 0)
+        return x <= y;
+    if (strcmp(op, "-gt") == 0)
+        return x > y;
+    return x >= y;
+}
+
+// выражение из n слов по правилам POSIX test: число слов решает, что это
+static bool test_eval(int n, char **a, bool *bad) {
+    switch (n) {
+    case 0:
+        return false;
+    case 1:
+        return *a[0] != '\0';
+    case 2:
+        return strcmp(a[0], "!") == 0 ? !test_eval(1, a + 1, bad) : unary_op(a[0], a[1], bad);
+    case 3:
+        if (is_binary(a[1]))
+            return binary_op(a[0], a[1], a[2], bad);
+        break;
+    case 4:
+        break;
+    default:
+        err("test: too many arguments\n");
+        *bad = true;
+        return false;
+    }
+    if (strcmp(a[0], "!") == 0)
+        return !test_eval(n - 1, a + 1, bad);
+    err("test: unary operator expected\n");
+    *bad = true;
+    return false;
+}
+
+static int builtin_test(UNUSED Shell *sh, int argc, char **argv) {
+    bool bad = false;
+    bool res = test_eval(argc - 1, argv + 1, &bad);
+    if (bad)
+        return ST_ERROR;
+    return res ? ST_TRUE : ST_FALSE;
+}
+
+// ulimit -n|-t|-v [значение] (доп 7): читает и устанавливает ограничения ресурсов
+// (getrlimit/setrlimit); установленные ограничения наследуют дочерние процессы
+
+static int builtin_ulimit(UNUSED Shell *sh, int argc, char **argv) {
+    static const struct {
+        const char *opt;
+        int res;
+        rlim_t unit;
+    } KINDS[] = {
+        {"-n", RLIMIT_NOFILE, 1},
+        {"-t", RLIMIT_CPU, 1},
+        {"-v", RLIMIT_AS, 1024},
+    };
+    if (argc < 2 || argc > 3) {
+        err("ulimit: usage: ulimit -n|-t|-v [value|unlimited]\n");
+        return 1;
+    }
+    size_t k = 0;
+    while (k < sizeof KINDS / sizeof *KINDS && strcmp(argv[1], KINDS[k].opt) != 0)
+        k++;
+    if (k == sizeof KINDS / sizeof *KINDS) {
+        err("ulimit: %s: invalid option\n", argv[1]);
+        return 1;
+    }
+    struct rlimit rl;
+    if (getrlimit(KINDS[k].res, &rl) < 0) {
+        err("ulimit: %s\n", strerror(errno));
+        return 1;
+    }
+    if (argc == 2) {
+        if (rl.rlim_cur == RLIM_INFINITY)
+            puts("unlimited");
+        else
+            printf("%llu\n", (unsigned long long)(rl.rlim_cur / KINDS[k].unit));
+        return 0;
+    }
+    rlim_t v = RLIM_INFINITY;
+    if (strcmp(argv[2], "unlimited") != 0) {
+        char *end;
+        errno = 0;
+        unsigned long long n = strtoull(argv[2], &end, 10);
+        if (*argv[2] == '\0' || *argv[2] == '-' || *end != '\0' || errno == ERANGE ||
+            n > RLIM_INFINITY / KINDS[k].unit) {
+            err("ulimit: %s: invalid number\n", argv[2]);
+            return 1;
+        }
+        v = (rlim_t)n * KINDS[k].unit;
+    }
+    rl.rlim_cur = rl.rlim_max = v; // как в bash: и мягкое, и жёсткое
+    if (setrlimit(KINDS[k].res, &rl) < 0) {
+        err("ulimit: %s\n", strerror(errno));
+        return 1;
+    }
+    return 0;
+}
+
 static const struct {
     const char *name;
     BuiltinFn fn;
@@ -217,7 +377,7 @@ static const struct {
     {"help", builtin_help},     {"exit", builtin_exit}, {"exec", builtin_exec},
     {"umask", builtin_umask},   {"jobs", builtin_jobs}, {"fg", builtin_fg},
     {"bg", builtin_bg},         {"kill", builtin_kill}, {"wait", builtin_wait},
-    {"disown", builtin_disown},
+    {"disown", builtin_disown}, {"test", builtin_test}, {"ulimit", builtin_ulimit},
 };
 
 BuiltinFn find_builtin(const char *name) {

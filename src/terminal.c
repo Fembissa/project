@@ -104,7 +104,7 @@ TermStatus term_read_line(const char *prompt, char **line) {
             memmove(buf + pos - 1, buf + pos, len - pos + 1);
             pos--;
             len--;
-        } else if (k >= 32 && k < 127) { // печатаемый ASCII 
+        } else if (k >= 32 && k < 127) { // печатаемый ASCII
             if (len + 2 > cap)
                 buf = xrealloc(buf, cap = (len + 2) * 2);
             memmove(buf + pos + 1, buf + pos, len - pos + 1);

@@ -61,7 +61,7 @@ typedef struct {
     RedirList redirs;
 } SimpleCommand;
 
-// ( список ) > out  и  { список; } > out 
+// ( список ) > out  и  { список; } > out
 typedef struct {
     Node *body;       // узел NODE_LIST
     RedirList redirs; // относятся ко всему списку
@@ -111,7 +111,7 @@ void simple_add_word(Node *n, char *word, char *mask);
 void redirs_add(RedirList *redirs, RedirType type, char *file, char *mask);
 void seq_add(Node *n, Node *item, Op op);
 
-// печатает дерево в читаемом виде 
+// печатает дерево в читаемом виде
 void ast_dump(const Node *root, FILE *out);
 
 char *ast_format(const Node *n, bool bg);

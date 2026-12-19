@@ -1,4 +1,4 @@
-// builtins.h - встроенные команды 
+// builtins.h - встроенные команды
 #ifndef MY_BUILTINS_H
 #define MY_BUILTINS_H
 

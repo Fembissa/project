@@ -87,7 +87,8 @@ static Node *parse_list(Parser *p) {
     Node *list = node_new(NODE_LIST);
 
     for (;;) {
-        while (match(p, TOK_NEWLINE)); // пустые строки пропускаем
+        while (match(p, TOK_NEWLINE))
+            ; // пустые строки пропускаем
         TokenType t = peek(p)->type;
         if ((t != TOK_WORD && t != TOK_LPAREN && !is_redir_op(t)) ||
             (p->group_depth > 0 && is_reserved(p, "}"))) {

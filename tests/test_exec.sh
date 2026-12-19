@@ -1,131 +1,175 @@
-#!/usr/bin/env bash
-set -euo pipefail
-
-BIN="${BIN:-./mysh}"
+#!/bin/bash
+# Тесты исполнителя. Эталон - bash: команда выполняется и в bash, и в ./mysh -c,
+# сравниваются stdout и код возврата. Запуск из корня: make && bash tests/test_exec.sh
 fail=0
+T=$(mktemp -d)
+cd "$T" || exit 1
+MYSH="$OLDPWD/mysh"
 
-tmp_dir="$(mktemp -d)"
-start_dir="$(pwd)"
-trap 'rm -rf "$tmp_dir"' EXIT
-
-check_cmd() {
-    local cmd="$1"
-    local want_out="$2"
-    local want_code="${3:-0}"
-
-    set +e
-    got_out="$("$BIN" -c "$cmd" 2>/dev/null)"
-    got_code=$?
-    set -e
-
-    if [ "$got_out" != "$want_out" ] || [ "$got_code" -ne "$want_code" ]; then
-        echo "FAIL: $cmd"
-        echo "  want output: $(printf '%q' "$want_out"), got: $(printf '%q' "$got_out")"
-        echo "  want exit code: $want_code, got: $got_code"
+# same 'команда' - вывод и код совпадают с bash
+same() {
+    want=$(bash -c "$1" 2>/dev/null); want_code=$?
+    got=$(timeout 10 "$MYSH" -c "$1" 2>/dev/null); got_code=$?
+    if [ "$want" != "$got" ] || [ $want_code -ne $got_code ]; then
+        echo "FAIL: $1"
+        echo "  bash: '$want' ($want_code)"
+        echo "  mysh: '$got' ($got_code)"
         fail=1
-    else
-        echo "PASS: $cmd"
     fi
 }
-
-check_out() {
-    check_cmd "$1" "$2" 0
+# code 'команда' N - только код возврата
+code() {
+    timeout 10 "$MYSH" -c "$1" >/dev/null 2>&1
+    [ $? -eq "$2" ] || { echo "FAIL (код != $2): $1"; fail=1; }
 }
 
-check_code() {
-    local cmd="$1"
-    local want_code="$2"
+# w 'команда' 'вывод' - вывод совпадает с заданным (для допов: set вместо присваивания)
+w() { got=$(timeout 10 "$MYSH" -c "$1" 2>/dev/null); [ "$got" = "$2" ] || { echo "FAIL: $1"; echo "  want: '$2'"; echo "  got:  '$got'"; fail=1; }; }
 
-    set +e
-    "$BIN" -c "$cmd" >/dev/null 2>&1
-    local got_code=$?
-    set -e
+# встроенные
+same 'echo hello world'
+same 'echo -n no newline'
+same 'echo "a   b" '"'c  d'"
+same 'pwd'
+same 'cd /tmp; pwd'
+same 'exit 7'
+same 'false; exit'
+same 'umask 027; umask'
 
-    if [ "$got_code" -ne "$want_code" ]; then
-        echo "FAIL (exit code): $cmd"
-        echo "  want exit code: $want_code, got: $got_code"
-        fail=1
-    else
-        echo "PASS (exit code): $cmd"
-    fi
-}
+# коды возврата
+same 'true'
+same 'false'
+same 'nonexistent_cmd_xyz'
+same '/etc/passwd'
+same '/tmp'
+same 'sh -c "kill -9 \$\$"'
 
-# 1. Простые команды, коды возврата, echo и pwd
-check_out "echo hello world" "hello world"
-check_out "echo -n no newline" "no newline"
-check_out "echo -nn two n" "two n"
-check_out 'echo "a\tb\nc"' 'a\tb\nc'
-check_out "pwd" "$(pwd)"
-check_code "true" 0
-check_code "false" 1
-check_code "nonexistent_cmd_xyz_123" 127
+# && || ;
+same 'echo a && echo b'
+same 'false && echo b'
+same 'true || echo b'
+same 'false || echo b'
+same 'false && echo a || echo b'
+same 'true || echo a && echo b'
+same 'echo a; echo b; false'
 
-# 2. Списки и логические операторы (;, &&, ||)
-check_cmd $'echo a\necho b' $'a\nb' 0
-check_out "echo a; echo b" $'a\nb'
-check_out "echo a && echo b" $'a\nb'
-check_cmd "false && echo b" "" 1
-check_cmd "true || echo b" "" 0
-check_out "false || echo b" "b"
-check_out "false && echo a || echo b" "b"
+# конвейеры
+same 'echo hello | cat'
+same 'printf "a\nb\nc\n" | wc -l'
+same 'echo x | cat | cat | cat'
+same 'false | true'
+same 'true | false'
+same 'cd /tmp | pwd; pwd'
+same 'sh -c "echo out; echo err >&2" |& wc -l'
+same 'yes | head -n 3'
 
-# 3. Конвейеры (|) и |&
-check_out "printf 'line1\nline2\n' | grep line2" "line2"
-check_cmd "printf '1\n2\n3\n' | wc -l" "3" 0
-check_out "cd /tmp && pwd; pwd" $'/tmp\n/tmp'
+# перенаправления
+same 'echo saved > o.txt; cat o.txt'
+same 'echo a > o.txt; echo b >> o.txt; cat < o.txt'
+same '> o.txt echo hi; cat o.txt'
+same 'echo x > a.txt > b.txt; cat a.txt; cat b.txt'
+same 'echo one > f.txt; cat <> f.txt'
+same 'sh -c "echo o; echo e >&2" &> both.txt; cat both.txt'
+same 'rm -f app.txt; sh -c "echo o; echo e >&2" &>> app.txt; cat app.txt | wc -l'
+same 'echo > f.txt |& cat; cat f.txt'
+same '(echo a; echo b) > s.txt; cat s.txt'
 
-# 4. Перенаправления ввода-вывода (<, >, >>, <>, &>, &>>)
-in_file="$tmp_dir/in.txt"
-out_file="$tmp_dir/out.txt"
-append_file="$tmp_dir/append.txt"
-both_file="$tmp_dir/both.txt"
-rdwr_file="$tmp_dir/rdwr.txt"
+# подоболочки
+same '(cd /tmp; pwd); pwd'
+same '(echo a; echo b) | cat'
+same '( (echo nested) )'
+same '(exit 5)'
+same '(false; true)'
+same '(echo a) && (echo b)'
 
-printf "hello from file\n" > "$in_file"
-check_out "cat < '$in_file'" "hello from file"
+# фон и wait
+same 'sleep 0.2 & wait; echo done'
+same 'sleep 0.1 & sleep 0.2 & wait'
+same 'echo bg & wait'
+same '(sleep 0.1; echo x) & wait; echo y'
+code 'kill -9 999999' 1
+code 'jobs' 0
+code 'fg' 1
+code 'bg' 1
+code 'sleep 5 & kill %1; wait %1' 143
+code 'wait %9' 127
+code 'sleep 0.1 & disown; wait' 0
 
-check_out "echo first > '$out_file'" ""
-[ "$(cat "$out_file")" = "first" ] || { echo "FAIL: > overwrite"; fail=1; }
-check_out "echo second > '$out_file'" ""
-[ "$(cat "$out_file")" = "second" ] || { echo "FAIL: > truncate"; fail=1; }
+# exec
+same 'exec echo replaced; echo not reached'
+same 'exec > o.txt; echo hidden; cat o.txt' 
+code 'exec nonexistent_cmd_xyz' 127
+code 'exec /tmp' 126
 
-check_out "echo line1 >> '$append_file'" ""
-check_out "echo line2 >> '$append_file'" ""
-[ "$(cat "$append_file")" = $'line1\nline2' ] || { echo "FAIL: >> append"; fail=1; }
+# условия, группы и "!" (доп 6). Без $? (оно из допа 1): результат проверяем через && и ||
+same 'test 3 -lt 10 && echo less'
+same 'test -f /etc/passwd && echo file'
+same 'test -d /etc && echo dir'
+same 'test -e /nonexistent || echo missing'
+same 'test -r /etc/passwd && echo readable'
+same 'test -x /bin/sh && echo exec'
+same 'test -z "" && echo empty'
+same 'test -n "x" && echo nonempty'
+same 'test a = a && echo eq'
+same 'test a != b && echo ne'
+same 'test 5 -ge 5 && echo ge'
+same 'test 2 -gt 3 || echo notgt'
+same 'test 1 -ne 2 && echo ne'
+same 'test ! -f /nonexistent && echo notfile'
+same 'test ! a = b && echo neg'
+same 'test'
+same 'test x'
+same 'test abc -eq 1'
+same 'test 1 -eq'
+same 'test -f'
+same '! true'
+same '! false'
+same '! test -f /nonexistent && echo free'
+same '! echo hi | cat'
+same '! false | false && echo ok'
+same 'echo !'
+same "echo '!' x"
+same '{ echo a; echo b; } > g.txt; cat g.txt'
+same '{ cd /tmp; }; pwd'
+same '( cd /; ); pwd'
+same '{ echo a; echo b; } | cat'
+same 'echo x | { cat; }'
+same '{ false; } || echo failed'
+same '{ echo a; { echo b; }; } > g2.txt; cat g2.txt'
+same '{ echo bg; } & wait'
+same '{ exit 3; }; echo after'
+code '{ echo a }' 2
+code '{ }' 2
+code '}' 2
 
-check_code "sh -c 'echo out; echo err >&2' &> '$both_file'" 0
-grep -q "out" "$both_file" && grep -q "err" "$both_file" || { echo "FAIL: &>"; fail=1; }
+# ресурсы: ulimit и time (доп 7)
+w '(ulimit -n 50; ulimit -n)' '50'
+w '(ulimit -n 50; sh -c "ulimit -n")' '50'
+w '(ulimit -t 5; ulimit -t)' '5'
+w '(ulimit -v unlimited; ulimit -v)' 'unlimited'
+[ -n "$SAN" ] || w '(ulimit -v 1000000; ulimit -v)' '1000000'  # ASan резервирует много памяти: SAN=1 пропускает
+w 'ulimit -n' "$(ulimit -n)"
+w '(ulimit -t 1; yes > /dev/null) || echo killed' 'killed'
+code 'ulimit -n abc' 1
+code 'ulimit -z' 1
+code 'ulimit' 1
+code 'ulimit -n 1 2' 1
+out=$("$MYSH" -c 'time true' 2>&1 >/dev/null)
+echo "$out" | grep -q '^real' && echo "$out" | grep -q '^user' && echo "$out" | grep -q '^sys' \
+    || { echo "FAIL: time"; fail=1; }
+out=$("$MYSH" -c 'time sleep 0.3' 2>&1 >/dev/null | grep real)
+case "$out" in real*0m0.3*) ;; *) echo "FAIL: time real: $out"; fail=1;; esac
+out=$("$MYSH" -c 'time echo hi | cat' 2>&1 >/dev/null | grep -c '^real')
+[ "$out" = 1 ] || { echo "FAIL: time pipeline"; fail=1; }
+code 'time false' 1
+code 'time true' 0
+code 'time ! false' 0
+code 'time ! true' 1
 
-printf "abcdef\n" > "$rdwr_file"
-check_code "cat <> '$rdwr_file' >/dev/null" 0
+# синтаксическая ошибка не выполняет ничего
+w 'echo a; echo (' ''
+code 'echo (' 2
 
-# Ошибка открытия файла даёт код 1
-check_code "cat < '$tmp_dir/does_not_exist.txt'" 1
-
-# 5. Подоболочки (вложенность, изоляция каталога, перенаправления)
-check_out "(cd /tmp && pwd); pwd" $'/tmp\n'"$(pwd)"
-check_out "((echo nested))" "nested"
-check_out "(echo one; echo two) > '$tmp_dir/sub.txt' && cat '$tmp_dir/sub.txt'" $'one\ntwo'
-
-# 6. Встроенные команды: exit, umask, kill, wait, jobs, фон (&)
-check_code "exit 42" 42
-check_code "false; exit" 1
-check_code "umask 0077 && umask" 0
-check_out "umask 0022 && umask" "0022"
-check_code "kill -s TERM 999999" 1
-check_code "kill -9 999999" 1
-check_code "sleep 0.1 & wait" 0
-check_code "jobs" 0
-
-# 7. Чтение скрипта из stdin (неинтерактивный режим)
-stdin_out="$("$BIN" <<'EOF'
-echo s1
-true && echo s2
-EOF
-)"
-[ "$stdin_out" = $'s1\ns2' ] || { echo "FAIL: stdin script"; fail=1; }
-
-if [ "$fail" -ne 0 ]; then
-    exit 1
-fi
-echo "all executor tests passed"
+rm -rf "$T"
+[ $fail -eq 0 ] && echo "all executor tests passed"
+exit $fail

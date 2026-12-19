@@ -1,7 +1,7 @@
 // exec.c - исполнитель: обходит дерево команд и запускает процессы.
 //
 // Внешняя программа: fork создаёт копию процесса, в копии execve заменяет образ на программу,
-// родитель регистрирует задание и ждёт его (jobs.c). Встроенные команды (cd, exit ...)
+// родитель регистрирует задание и ждёт его. Встроенные команды (cd, exit ...)
 // выполняются в самом shell: иначе изменился бы только дочерний процесс.
 
 #include "exec.h"
@@ -14,6 +14,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 #include "lexer.h"
 
@@ -26,6 +28,8 @@ enum { ST_FAIL = 1, ST_CANNOT_EXEC = 126, ST_NOT_FOUND = 127 };
 // вспомогательные функции определены ниже
 static int exec_simple(Shell *sh, const Node *node);
 static int exec_job(Shell *sh, const Node *node, bool bg);
+static int exec_group(Shell *sh, const Node *node);
+static int exec_pipeline(Shell *sh, const Node *node);
 
 // главная функция
 int exec_node(Shell *sh, const Node *node) {
@@ -35,8 +39,11 @@ int exec_node(Shell *sh, const Node *node) {
     case NODE_SIMPLE:
         return exec_simple(sh, node);
     case NODE_SUBSHELL: // ( список ) всегда в отдельном процессе
-    case NODE_PIPELINE: // cmd1 | cmd2 ... - несколько процессов одного задания
         return exec_job(sh, node, false);
+    case NODE_GROUP: // { список; } - в самом shell (доп 6)
+        return exec_group(sh, node);
+    case NODE_PIPELINE: // cmd1 | cmd2 ...; "!" и "time" (допы 6 и 7)
+        return exec_pipeline(sh, node);
     case NODE_ANDOR: // слева направо; следующая команда пропускается, если по коду не нужна
         st = exec_node(sh, s->items[0]);
         for (size_t i = 0; i + 1 < s->count && !sh->exit_requested; i++) {
@@ -53,10 +60,7 @@ int exec_node(Shell *sh, const Node *node) {
             sh->last_status = st;
         }
         return st;
-    case NODE_GROUP: // { список; } 
-        break;
     }
-    err("this construct is not supported\n");
     return ST_FAIL;
 }
 
@@ -107,7 +111,7 @@ static int apply_redirections(const RedirList *redirs) {
         }
         int fd;
         do
-            fd = open(r->file, flags | O_CLOEXEC, 0666); // права 0666 с учётом umask 
+            fd = open(r->file, flags | O_CLOEXEC, 0666); // права 0666 с учётом umask
         while (fd < 0 && errno == EINTR);
         if (fd < 0) {
             err("%s: %s\n", r->file, strerror(errno));
@@ -165,7 +169,7 @@ static void restore_fds(int saved[3]) {
 // но не запускается) или 127 (не найдена).
 int exec_program(char **argv) {
     const char *name = argv[0], *path = getenv("PATH");
-    if (*name == '\0') { // пустое имя ('' или "")
+    if (*name == '\0') { // пустое имя ('' или ""): как в bash - "command not found"
         err(": command not found\n");
         return ST_NOT_FOUND;
     }
@@ -189,8 +193,8 @@ int exec_program(char **argv) {
 // процессы заданий
 
 // Встроенная команда выполняется в самом shell (без fork). Перенаправления применяются
-// здесь же: stdin, stdout и stderr сохраняются и после команды всегда возвращаются.
-// Исключение - exec: её перенаправления остаются навсегда 
+// здесь же: stdin, stdout и stderr сохраняются и после команды ВСЕГДА возвращаются.
+// Исключение - exec: её перенаправления остаются навсегда (ТЗ).
 static int exec_builtin(Shell *sh, const SimpleCommand *s, BuiltinFn fn) {
     bool save = s->redirs.count > 0 && fn != find_builtin("exec");
     int saved[3];
@@ -198,7 +202,7 @@ static int exec_builtin(Shell *sh, const SimpleCommand *s, BuiltinFn fn) {
         return ST_FAIL;
     int status = apply_redirections(&s->redirs) < 0
                      ? ST_FAIL
-                     : fn(sh, (int)s->argc, s->argv); // ошибка файла - код 1
+                     : fn(sh, (int)s->argc, s->argv); // ТЗ: ошибка файла - код 1
     if (fflush(stdout) != 0 || ferror(stdout)) {      // пока stdout ещё перенаправлен
         err("%s: write error: %s\n", s->argv[0], strerror(errno));
         clearerr(stdout);
@@ -224,7 +228,7 @@ static int exec_simple(Shell *sh, const Node *node) {
 // err_to_out - оператор "|&": stderr туда же, куда stdout (после своих перенаправлений).
 [[noreturn]] static void child_run(Shell *sh, const Node *node, bool err_to_out) {
     bool simple = node->type == NODE_SIMPLE;
-    if (!simple && node->type != NODE_SUBSHELL)
+    if (!simple && node->type != NODE_SUBSHELL && node->type != NODE_GROUP)
         child_exit(exec_node(sh, node)); // например "a && b &": цепочка целиком
     if (apply_redirections(simple ? &node->simple.redirs : &node->subshell.redirs) < 0)
         child_exit(ST_FAIL);
@@ -263,11 +267,8 @@ static pid_t spawn(Shell *sh, const Node *node, int in_fd, int out_fd, int unuse
     if (bg && !was_interactive) { // фоновая команда без терминала не слушает Ctrl-C и stdin
         signal(SIGINT, SIG_IGN);
         signal(SIGQUIT, SIG_IGN);
-        if (in_fd < 0) {
-            in_fd = open("/dev/null", O_RDONLY);
-            if (in_fd < 0)
-                child_exit(ST_FAIL);
-        }
+        if (in_fd < 0 && (in_fd = open("/dev/null", O_RDONLY)) < 0)
+            child_exit(ST_FAIL);
     }
     close_fd(unused);
     if ((in_fd >= 0 && move_fd(in_fd, STDIN_FILENO) < 0) ||
@@ -283,11 +284,8 @@ static pid_t spawn(Shell *sh, const Node *node, int in_fd, int out_fd, int unuse
 // открытыми только свои концы каналов: иначе читающий не получит конец файла и конвейер
 // зависнет. Все процессы - в одной группе. Код - у последней команды. bg: не ждать (код 0).
 static int exec_job(Shell *sh, const Node *node, bool bg) {
-    bool multi = node->type == NODE_PIPELINE;
-    if (multi && (node->seq.negate || node->seq.timed)) { 
-        err("! and time are not supported\n");
-        return ST_FAIL;
-    }
+    // в фоне конвейер с "!" или "time" идёт одной обёрткой (child_run -> exec_node)
+    bool multi = node->type == NODE_PIPELINE && (!bg || (!node->seq.negate && !node->seq.timed));
     size_t n = multi ? node->seq.count : 1, started = 0;
     pid_t *pids = xmalloc(n * sizeof *pids);
     pid_t pgid = 0;
@@ -326,4 +324,62 @@ static int exec_job(Shell *sh, const Node *node, bool bg) {
         return started == n ? 0 : ST_FAIL;
     int status = jobs_wait_fg(id, false);
     return started == n ? status : ST_FAIL;
+}
+
+// { список; } и конвейер с "!" и "time" (допы 6 и 7)
+
+// { список; } выполняется в самом shell: перенаправления группы применяются с сохранением и
+// восстановлением дескрипторов (как у встроенной команды). В конвейере или в фоне группа
+// запускается в дочернем процессе (child_run).
+static int exec_group(Shell *sh, const Node *node) {
+    int saved[3];
+    bool save = node->subshell.redirs.count > 0;
+    if (save && save_fds(saved) < 0)
+        return ST_FAIL;
+    int st = apply_redirections(&node->subshell.redirs) < 0 ? ST_FAIL
+                                                            : exec_node(sh, node->subshell.body);
+    fflush(stdout); // пока stdout ещё перенаправлен
+    if (save)
+        restore_fds(saved);
+    return st;
+}
+
+// секунды между двумя моментами / из struct timeval
+static double elapsed(const struct timespec *a, const struct timespec *b) {
+    return (double)(b->tv_sec - a->tv_sec) + (double)(b->tv_nsec - a->tv_nsec) / 1e9;
+}
+
+static double tv_sec(const struct timeval *tv) {
+    return (double)tv->tv_sec + (double)tv->tv_usec / 1e6;
+}
+
+// время в формате bash: "1m02.345s" (округление до миллисекунд)
+static void print_clock(const char *label, double sec) {
+    long ms = (long)(sec * 1000.0 + 0.5);
+    fprintf(stderr, "%s\t%ldm%ld.%03lds\n", label, ms / 60000, (ms / 1000) % 60, ms % 1000);
+}
+
+// Конвейер: "!" инвертирует код (0 -> 1, иначе -> 0); "time" измеряет конвейер целиком и печатает
+// real / user / sys в stderr: user и sys - суммарно по всем завершённым потомкам (getrusage).
+static int exec_pipeline(Shell *sh, const Node *node) {
+    const Sequence *s = &node->seq;
+    struct timespec t0, t1;
+    struct rusage r0, r1;
+    if (s->timed) {
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        getrusage(RUSAGE_CHILDREN, &r0);
+    }
+    // одна команда: не процесс-обёртка, встроенная остаётся в shell (например "! cd /tmp")
+    int st = s->count == 1 ? exec_node(sh, s->items[0]) : exec_job(sh, node, false);
+    if (s->negate)
+        st = st == 0 ? 1 : 0;
+    if (s->timed) {
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        getrusage(RUSAGE_CHILDREN, &r1);
+        fprintf(stderr, "\n");
+        print_clock("real", elapsed(&t0, &t1));
+        print_clock("user", tv_sec(&r1.ru_utime) - tv_sec(&r0.ru_utime));
+        print_clock("sys", tv_sec(&r1.ru_stime) - tv_sec(&r0.ru_stime));
+    }
+    return st;
 }
