@@ -1,11 +1,12 @@
 // exec.c - исполнитель: обходит дерево команд и запускает процессы.
-//
+
 // Внешняя программа: fork создаёт копию процесса, в копии execve заменяет образ на программу,
 // родитель регистрирует задание и ждёт его. Встроенные команды (cd, exit ...)
 // выполняются в самом shell: иначе изменился бы только дочерний процесс.
 
 #include "exec.h"
 #include "builtins.h"
+#include "glob.h"
 #include "jobs.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -29,6 +30,8 @@ enum { ST_FAIL = 1, ST_CANNOT_EXEC = 126, ST_NOT_FOUND = 127 };
 static int exec_simple(Shell *sh, const Node *node);
 static int exec_job(Shell *sh, const Node *node, bool bg);
 static int exec_group(Shell *sh, const Node *node);
+static int expand_argv(const SimpleCommand *s, char ***out);
+static void argv_free(char **argv);
 static int exec_pipeline(Shell *sh, const Node *node);
 
 // главная функция
@@ -195,16 +198,14 @@ int exec_program(char **argv) {
 // Встроенная команда выполняется в самом shell (без fork). Перенаправления применяются
 // здесь же: stdin, stdout и stderr сохраняются и после команды ВСЕГДА возвращаются.
 // Исключение - exec: её перенаправления остаются навсегда (ТЗ).
-static int exec_builtin(Shell *sh, const SimpleCommand *s, BuiltinFn fn) {
+static int exec_builtin(Shell *sh, const SimpleCommand *s, int argc, char **argv, BuiltinFn fn) {
     bool save = s->redirs.count > 0 && fn != find_builtin("exec");
     int saved[3];
     if (save && save_fds(saved) < 0)
         return ST_FAIL;
-    int status = apply_redirections(&s->redirs) < 0
-                     ? ST_FAIL
-                     : fn(sh, (int)s->argc, s->argv); // ТЗ: ошибка файла - код 1
-    if (fflush(stdout) != 0 || ferror(stdout)) {      // пока stdout ещё перенаправлен
-        err("%s: write error: %s\n", s->argv[0], strerror(errno));
+    int status = apply_redirections(&s->redirs) < 0 ? ST_FAIL : fn(sh, argc, argv);
+    if (fflush(stdout) != 0 || ferror(stdout)) {
+        err("%s: write error: %s\n", argv[0], strerror(errno));
         clearerr(stdout);
         status = status ? status : ST_FAIL;
     }
@@ -219,7 +220,13 @@ static int exec_simple(Shell *sh, const Node *node) {
     if (strcmp(name, "exit") != 0)
         sh->exit_warned = false; // предупреждение действует на ближайший exit подряд
     BuiltinFn fn = find_builtin(name);
-    return fn ? exec_builtin(sh, &node->simple, fn) : exec_job(sh, node, false);
+    if (fn == NULL) // внешняя: слова раскроются в дочернем процессе (child_run)
+        return exec_job(sh, node, false);
+    char **argv;
+    int argc = expand_argv(&node->simple, &argv);
+    int st = exec_builtin(sh, &node->simple, argc, argv, fn);
+    argv_free(argv);
+    return st;
 }
 
 // Код дочернего процесса: перенаправления (они сильнее каналов), затем сама команда.
@@ -236,10 +243,11 @@ static int exec_simple(Shell *sh, const Node *node) {
         child_exit(ST_FAIL);
     if (!simple)
         child_exit(exec_node(sh, node->subshell.body));
-    char **argv = node->simple.argv;
+    char **argv;
+    int argc = expand_argv(&node->simple, &argv); // раскрытие имён файлов (доп 4)
     BuiltinFn fn = find_builtin(argv[0]);
     if (fn != NULL)
-        child_exit(fn(sh, (int)node->simple.argc, argv));
+        child_exit(fn(sh, argc, argv));
     child_exit(exec_program(argv));
 }
 
@@ -382,4 +390,44 @@ static int exec_pipeline(Shell *sh, const Node *node) {
         print_clock("sys", tv_sec(&r1.ru_stime) - tv_sec(&r0.ru_stime));
     }
     return st;
+}
+// раскрытие имён файлов (доп 4)
+
+// Слова простой команды -> argv: слово с * ? [ вне кавычек заменяется отсортированным списком
+// подходящих путей, нет совпадений - остаётся как есть. Что было в кавычках, говорит карта слова
+// : метка 'p' - символ вне кавычек, остальные ('d', 's') - в кавычках или после "\".
+// Возвращает argc; *out оканчивается NULL (освободить: argv_free).
+static int expand_argv(const SimpleCommand *s, char ***out) {
+    char **v = xmalloc((s->argc + 1) * sizeof *v);
+    size_t n = 0, cap = s->argc + 1;
+    for (size_t i = 0; i < s->argc; i++) {
+        size_t len = strlen(s->argv[i]);
+        char *quoted = xmalloc(len + 1); // quoted[k] != 0 - символ в кавычках, шаблоном не является
+        for (size_t k = 0; k < len; k++)
+            quoted[k] = s->masks[i][k] != 'p';
+        char **found;
+        size_t cnt = 0;
+        bool globbed = glob_expand(s->argv[i], quoted, &found, &cnt);
+        free(quoted);
+        if (n + (globbed ? cnt : 1) + 1 > cap) {
+            cap = (n + (globbed ? cnt : 1) + 1) * 2;
+            v = xrealloc(v, cap * sizeof *v);
+        }
+        if (globbed) {
+            memcpy(v + n, found, cnt * sizeof *v); // строки теперь принадлежат v
+            n += cnt;
+            free(found);
+        } else {
+            v[n++] = xstrdup(s->argv[i]);
+        }
+    }
+    v[n] = NULL;
+    *out = v;
+    return (int)n;
+}
+
+static void argv_free(char **argv) {
+    for (size_t i = 0; argv[i] != NULL; i++)
+        free(argv[i]);
+    free(argv);
 }

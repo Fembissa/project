@@ -65,7 +65,7 @@ static int builtin_echo(UNUSED Shell *sh, int argc, char **argv) {
 }
 
 static int builtin_help(UNUSED Shell *sh, UNUSED int argc, UNUSED char **argv) {
-    puts("cd [dir]  pwd  echo [-n] ...  help  exit [code]  exec [cmd ...]  umask [mask]\n"
+    puts("cd [dir]  pwd  echo [-n] ...  help  exit [code]  exec [cmd ...]  umask [mask]  history\n"
          "jobs  fg [%n]  bg [%n]  wait [pid | %n]  disown [%n]  kill [-s SIG | -SIG] pid | %n ...\n"
          "test expr  ulimit -n|-t|-v [value]\n"
          "Built-in commands run inside the shell itself; see the project report for details.");
@@ -369,15 +369,23 @@ static int builtin_ulimit(UNUSED Shell *sh, int argc, char **argv) {
     return 0;
 }
 
+// history: вся история с порядковыми номерами (доп 2)
+static int builtin_history(Shell *sh, UNUSED int argc, UNUSED char **argv) {
+    for (size_t i = 0; i < sh->hist.count; i++)
+        printf("%5zu  %s\n", i + 1, sh->hist.items[i]);
+    return 0;
+}
+
 static const struct {
     const char *name;
     BuiltinFn fn;
 } TABLE[] = {
-    {"cd", builtin_cd},         {"pwd", builtin_pwd},   {"echo", builtin_echo},
-    {"help", builtin_help},     {"exit", builtin_exit}, {"exec", builtin_exec},
-    {"umask", builtin_umask},   {"jobs", builtin_jobs}, {"fg", builtin_fg},
-    {"bg", builtin_bg},         {"kill", builtin_kill}, {"wait", builtin_wait},
-    {"disown", builtin_disown}, {"test", builtin_test}, {"ulimit", builtin_ulimit},
+    {"cd", builtin_cd},           {"pwd", builtin_pwd},   {"echo", builtin_echo},
+    {"help", builtin_help},       {"exit", builtin_exit}, {"exec", builtin_exec},
+    {"umask", builtin_umask},     {"jobs", builtin_jobs}, {"fg", builtin_fg},
+    {"bg", builtin_bg},           {"kill", builtin_kill}, {"wait", builtin_wait},
+    {"disown", builtin_disown},   {"test", builtin_test}, {"ulimit", builtin_ulimit},
+    {"history", builtin_history},
 };
 
 BuiltinFn find_builtin(const char *name) {
@@ -386,4 +394,9 @@ BuiltinFn find_builtin(const char *name) {
             return TABLE[i].fn;
     }
     return NULL;
+}
+
+// i-е имя встроенной команды (для автодополнения Tab, доп 5) или NULL после последней
+const char *builtin_name(size_t i) {
+    return i < sizeof TABLE / sizeof *TABLE ? TABLE[i].name : NULL;
 }

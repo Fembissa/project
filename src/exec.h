@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include "ast.h"
+#include "history.h"
 
 // Состояние интерпретатора
 typedef struct {
@@ -10,6 +11,7 @@ typedef struct {
     bool exit_requested; // встроенная exit просит завершить интерпретатор
     bool exit_warned;    // предупреждение об остановленных заданиях уже показано
     bool interactive;    // true, если stdin — терминал и не задан -c
+    History hist;        // история команд (доп 2)
 } Shell;
 
 // Выполняет узел дерева (для корня - NODE_LIST), возвращает код последней команды.

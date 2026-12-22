@@ -166,6 +166,40 @@ code 'time true' 0
 code 'time ! false' 0
 code 'time ! true' 1
 
+# раскрытие имён файлов (доп 4); сортировка побайтовая, как в bash при LC_ALL=C
+export LC_ALL=C
+touch a.c b.c b.h .hidden.c
+mkdir -p d1 d2
+touch d1/x.c d2/y.c
+same 'echo *.c'
+same 'echo [ab].h'
+same "echo [ab].h '*.c' \\*.c"
+same 'echo *.xyz'
+same 'echo .h*'
+same 'echo .*'
+same 'echo */*.c'
+same 'echo [!a].c'
+same 'echo ?.c'
+same 'echo [a-b].c'
+same 'echo d*/'
+same 'echo "*.c"'
+same "echo '*.c'"
+same 'echo \*.c'
+same 'echo a"*".c'
+same 'echo *.c *.h'
+same 'echo [ab]*'
+same 'echo *.c | cat'
+same 'echo *.c > out.txt; cat out.txt'
+same 'cd d1; echo *.c'
+same 'ls *.c'
+same 'ls d*/*.c | wc -l'
+same '(echo *.h)'
+same '{ echo *.h; }'
+same 'echo /etc/pass*'
+same 'echo [[]x]'
+same 'echo [a'
+same 'echo *.c &'
+
 # синтаксическая ошибка не выполняет ничего
 w 'echo a; echo (' ''
 code 'echo (' 2
